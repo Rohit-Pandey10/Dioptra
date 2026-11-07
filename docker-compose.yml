@@ -18,6 +18,8 @@ services:
     container_name: dioptra-gateway
     ports:
       - "8000:8000"
+    security_opt:
+      - no-new-privileges:true
     environment:
       - APP_ENV=production
       - REDIS_URL=redis://redis:6379/0
@@ -37,6 +39,13 @@ services:
       context: .
       dockerfile: services/tier2_sandbox/Dockerfile
     container_name: dioptra-sandbox-worker
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,nosuid,size=512m
+      - /dev/shm:rw,nosuid,size=512m
     environment:
       - APP_ENV=production
       - REDIS_URL=redis://redis:6379/0

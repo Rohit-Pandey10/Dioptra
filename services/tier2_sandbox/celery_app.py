@@ -1,8 +1,15 @@
-"""Celery application configuration for asynchronous Tier 2 sandboxing."""
+"""Celery application configuration and task handlers for asynchronous Tier 2 sandboxing."""
+
+import asyncio
+import logging
 
 from celery import Celery
 
 from core.config import settings
+from services.tier2_sandbox.dom_scorer import DOMScorer
+from services.tier2_sandbox.playwright_worker import run_sandbox_investigation
+
+logger = logging.getLogger(__name__)
 
 celery_app = Celery(
     "dioptra_sandbox",
@@ -23,13 +30,34 @@ celery_app.conf.update(
 
 
 @celery_app.task(name="tasks.investigate_url", bind=True)
-def investigate_url_task(self, url: str) -> dict:
+def investigate_url_task(self, url: str, callback_url: str | None = None) -> dict:
     """Celery task to dispatch Playwright DOM investigation for ambiguous URLs.
 
     Args:
         url: Ambiguous URL identified in Tier 1.
+        callback_url: Optional webhook URL to POST SandboxResult upon completion.
 
     Returns:
-        Serialized SandboxResult dict.
+        Serialized SandboxResult dictionary.
     """
-    raise NotImplementedError("Celery investigate_url_task is not yet implemented.")
+    logger.info("Starting sandbox investigation task for URL: %s", url)
+
+    # Run Playwright async worker in event loop
+    result = asyncio.run(run_sandbox_investigation(url))
+
+    # Score extracted DOM structure if reachable
+    if result.m_dom == 1 and result.dom_features:
+        scorer = DOMScorer()
+        result.p_dom = scorer.score_dom(result.dom_features)
+
+    # Optional webhook callback notification to gateway
+    if callback_url:
+        try:
+            import httpx
+
+            with httpx.Client(timeout=10.0) as client:
+                client.post(callback_url, json=result.model_dump())
+        except Exception as err:
+            logger.error("Failed to POST sandbox callback to %s: %s", callback_url, err)
+
+    return result.model_dump()

@@ -1,38 +1,389 @@
-"""Playwright headless browser worker with SSRF protection and DOM feature extraction."""
+"""Playwright headless browser worker with strict SSRF protection and DOM feature extraction."""
 
+import asyncio
+import ipaddress
+import logging
+import os
+import re
+import socket
+import time
+from urllib.parse import urljoin, urlparse
+
+import tldextract
+from bs4 import BeautifulSoup
+
+from core.config import settings
 from core.schemas import SandboxResult
 
+logger = logging.getLogger(__name__)
 
-def is_ssrf_safe(url: str) -> bool:
-    """Validate that target URL does not resolve to private, loopback, or link-local IPs,
+# Concurrency semaphore for active tabs
+_TAB_SEMAPHORE = asyncio.Semaphore(settings.PLAYWRIGHT_MAX_CONCURRENT_TABS)
 
-    and uses an allowed HTTP/HTTPS scheme.
+# Blocked IP networks for SSRF prevention
+DISALLOWED_NETWORKS: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
+    ipaddress.ip_network("0.0.0.0/8"),  # Current network (RFC 1122)
+    ipaddress.ip_network("10.0.0.0/8"),  # Private (RFC 1918)
+    ipaddress.ip_network("127.0.0.0/8"),  # Loopback (RFC 1122)
+    ipaddress.ip_network("169.254.0.0/16"),  # Link-local / Cloud metadata (AWS, GCP, Azure)
+    ipaddress.ip_network("172.16.0.0/12"),  # Private (RFC 1918)
+    ipaddress.ip_network("192.168.0.0/16"),  # Private (RFC 1918)
+    ipaddress.ip_network("100.64.0.0/10"),  # Carrier-grade NAT (RFC 6598)
+    ipaddress.ip_network("192.0.0.0/24"),  # IETF protocol assignments
+    ipaddress.ip_network("192.0.2.0/24"),  # TEST-NET-1
+    ipaddress.ip_network("198.18.0.0/15"),  # Benchmark testing
+    ipaddress.ip_network("198.51.100.0/24"),  # TEST-NET-2
+    ipaddress.ip_network("203.0.113.0/24"),  # TEST-NET-3
+    ipaddress.ip_network("224.0.0.0/4"),  # Multicast
+    ipaddress.ip_network("240.0.0.0/4"),  # Reserved
+    ipaddress.ip_network("255.255.255.255/32"),  # Broadcast
+    # IPv6 ranges
+    ipaddress.ip_network("::/128"),  # Unspecified
+    ipaddress.ip_network("::1/128"),  # Loopback
+    ipaddress.ip_network("fc00::/7"),  # Unique Local Address (ULA)
+    ipaddress.ip_network("fe80::/10"),  # Link-local unicast
+    ipaddress.ip_network("ff00::/8"),  # Multicast
+]
+
+# Regex to detect visible domains or URLs in anchor text (e.g. paypal.com or auth.paypal.com)
+_DOMAIN_TEXT_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?([a-zA-Z0-9][-a-zA-Z0-9]*(?:\.[a-zA-Z0-9][-a-zA-Z0-9]*)*\.[a-zA-Z]{2,})",
+    re.IGNORECASE,
+)
+
+
+def get_effective_domain(url: str) -> str:
+    """Extract registered domain or IP host identifier from URL for comparison."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return ""
+
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+
+    ext = tldextract.extract(url)
+    if ext.domain and ext.suffix:
+        return f"{ext.domain}.{ext.suffix}".lower()
+    return host
+
+
+def is_ssrf_safe(url: str, allow_localhost: bool = False) -> bool:
+    """Validate that candidate URL uses allowed HTTP(S) scheme and does not resolve
+
+    to private, loopback, link-local, cloud metadata, or reserved IP spaces.
 
     Args:
-        url: Candidate URL to inspect.
+        url: URL string to check.
+        allow_localhost: If True (e.g., in controlled local test fixtures), allows 127.0.0.1/localhost.
 
     Returns:
         True if URL is safe to fetch, False otherwise.
     """
-    raise NotImplementedError("SSRF validation is not yet implemented.")
+    if not url or not isinstance(url, str):
+        return False
+
+    allow_local = allow_localhost or (os.environ.get("DIOPTRA_ALLOW_LOCALHOST") == "1")
+
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return False
+
+    # Strictly allow only http and https schemes
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+
+    hostname = parsed.hostname
+    if not hostname:
+        return False
+
+    hostname_lower = hostname.lower()
+
+    # Check for localhost aliases
+    if hostname_lower in ("localhost", "localhost.localdomain") or hostname_lower.endswith(".localhost"):
+        return allow_local
+
+    # Resolve IP addresses (handles both raw IP literals and DNS hostnames)
+    try:
+        # Check if hostname is already a raw IP literal
+        ip_obj = ipaddress.ip_address(hostname)
+        ip_list = [ip_obj]
+    except ValueError:
+        # Hostname is a domain, resolve via DNS
+        try:
+            addr_info = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+            ip_list = []
+            for item in addr_info:
+                sockaddr = item[4]
+                ip_str = sockaddr[0]
+                ip_list.append(ipaddress.ip_address(ip_str))
+        except (socket.gaierror, socket.herror, OSError):
+            # If DNS resolution fails here, it cannot be safely verified as a public IP
+            return False
+
+    if not ip_list:
+        return False
+
+    # Verify every resolved address
+    for addr in ip_list:
+        if allow_local and addr.is_loopback:
+            continue
+
+        if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved or addr.is_unspecified:
+            return False
+
+        for net in DISALLOWED_NETWORKS:
+            if addr in net:
+                return False
+
+    return True
 
 
-async def run_sandbox_investigation(url: str) -> SandboxResult:
+def extract_dom_indicators(html_content: str, current_url: str) -> dict:
+    """Extract password inputs, external form actions, and anchor domain mismatches using BeautifulSoup."""
+    soup = BeautifulSoup(html_content, "html.parser")
+
+    # 1. Password input detection
+    password_inputs = soup.find_all("input", attrs={"type": re.compile(r"^password$", re.I)})
+    has_password_input = len(password_inputs) > 0
+    password_count = len(password_inputs)
+
+    # 2. Form actions detection
+    external_form_actions: list[str] = []
+    current_domain = get_effective_domain(current_url)
+
+    forms = soup.find_all("form")
+    for form in forms:
+        action = form.get("action", "").strip()
+        if not action or action.startswith("#") or action.lower().startswith("javascript:"):
+            continue
+        resolved_action = urljoin(current_url, action)
+        action_domain = get_effective_domain(resolved_action)
+
+        if action_domain and current_domain and action_domain != current_domain:
+            external_form_actions.append(resolved_action)
+
+    # 3. Anchor text vs href domain mismatch detection
+    anchor_mismatches: list[dict[str, str]] = []
+    anchors = soup.find_all("a", href=True)
+    for a in anchors:
+        href = a["href"].strip()
+        if not href or href.startswith("#") or href.lower().startswith("javascript:"):
+            continue
+
+        resolved_href = urljoin(current_url, href)
+        href_domain = get_effective_domain(resolved_href)
+
+        visible_text = a.get_text(separator=" ", strip=True)
+        match = _DOMAIN_TEXT_RE.search(visible_text)
+        if match:
+            claimed_domain_text = match.group(1).lower()
+            claimed_domain = get_effective_domain(f"http://{claimed_domain_text}")
+
+            if claimed_domain and href_domain and claimed_domain != href_domain:
+                anchor_mismatches.append(
+                    {
+                        "visible_text": visible_text,
+                        "claimed_domain": claimed_domain,
+                        "href": resolved_href,
+                        "target_domain": href_domain,
+                    }
+                )
+
+    return {
+        "has_password_input": has_password_input,
+        "password_input_count": password_count,
+        "external_form_actions": external_form_actions,
+        "anchor_domain_mismatches": anchor_mismatches,
+        "total_forms": len(forms),
+        "total_anchors": len(anchors),
+    }
+
+
+async def run_sandbox_investigation(
+    url: str,
+    allow_localhost: bool = False,
+    timeout_sec: float | None = None,
+) -> SandboxResult:
     """Execute headless Playwright navigation in a locked-down browser context.
 
     Enforces:
-    1. SSRF restrictions (blocks private/loopback IP ranges and non-http(s) schemes).
+    1. Pre-navigation and per-redirect SSRF checks.
     2. Disabled downloads and service workers.
-    3. Hard navigation timeout (default 5.0 seconds).
-    4. Concurrency cap (max 8 concurrent tabs).
+    3. Concurrency cap via tab semaphore.
+    4. Hard navigation timeout (default 5.0s).
     5. Anti-evasion countermeasures (playwright-stealth).
-
-    Extracts:
-    - <input type=password> count and presence
-    - External <form action> target domains
-    - Anchor text vs href domain mismatches
 
     Returns:
         SandboxResult instance. Unreachable or invalid URLs return m_dom=0, never raise.
     """
-    raise NotImplementedError("run_sandbox_investigation is not yet implemented.")
+    start_time = time.perf_counter()
+    timeout = timeout_sec or settings.TIER2_NAVIGATION_TIMEOUT_SEC
+    timeout_ms = int(timeout * 1000)
+
+    # 1. Initial SSRF Guard
+    if not is_ssrf_safe(url, allow_localhost=allow_localhost):
+        return SandboxResult(
+            url=url,
+            reachable=False,
+            m_dom=0,
+            error_message="SSRF protection blocked navigation to target URL.",
+            execution_time_ms=(time.perf_counter() - start_time) * 1000.0,
+        )
+
+    # 2. Acquire concurrency semaphore
+    async with _TAB_SEMAPHORE:
+        browser = None
+        context = None
+        ssrf_violation: list[str] = []
+
+        try:
+            from playwright.async_api import async_playwright
+
+            playwright_instance = await async_playwright().start()
+        except Exception as exc:
+            # Playwright not available in runtime
+            return SandboxResult(
+                url=url,
+                reachable=False,
+                m_dom=0,
+                error_message=f"Playwright driver unavailable: {exc}",
+                execution_time_ms=(time.perf_counter() - start_time) * 1000.0,
+            )
+
+        try:
+            browser = await playwright_instance.chromium.launch(
+                headless=settings.PLAYWRIGHT_HEADLESS,
+                args=[
+                    "--no-sandbox",
+                    "--disable-setuid-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                ],
+            )
+
+            # Isolated fresh context per task: disable service workers and downloads
+            context = await browser.new_context(
+                service_workers="block",
+                accept_downloads=False,
+                ignore_https_errors=True,
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+                ),
+            )
+
+            page = await context.new_page()
+            page.set_default_navigation_timeout(timeout_ms)
+            page.set_default_timeout(timeout_ms)
+
+            # Apply stealth scripts if enabled
+            if settings.PLAYWRIGHT_STEALTH:
+                try:
+                    from playwright_stealth import stealth_async
+
+                    await stealth_async(page)
+                except Exception as stealth_err:
+                    logger.debug("Stealth enhancement skipped: %s", stealth_err)
+
+            # Intercept HTTP redirects via on_response to enforce SSRF check on every hop
+            async def on_response_handler(resp):
+                if resp.status in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if loc:
+                        redirect_target = urljoin(resp.url, loc)
+                        if not is_ssrf_safe(redirect_target, allow_localhost=allow_localhost):
+                            logger.warning("SSRF redirect blocked to: %s", redirect_target)
+                            ssrf_violation.append(redirect_target)
+                            try:
+                                await page.close()
+                            except Exception:
+                                pass
+
+            page.on("response", on_response_handler)
+
+            # Route interception for general resource checks
+            async def route_handler(route, request):
+                req_url = request.url
+                # Block file downloads and heavy media
+                if request.resource_type in ("media", "font"):
+                    await route.abort()
+                    return
+
+                # Re-verify SSRF on every requested URL
+                if not is_ssrf_safe(req_url, allow_localhost=allow_localhost):
+                    ssrf_violation.append(req_url)
+                    await route.abort("blockedbyclient")
+                    return
+
+                await route.continue_()
+
+            await page.route("**/*", route_handler)
+
+            # Navigate to page
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+
+            if ssrf_violation:
+                return SandboxResult(
+                    url=url,
+                    reachable=False,
+                    m_dom=0,
+                    error_message=f"SSRF violation intercepted during redirect to: {ssrf_violation[0]}",
+                    execution_time_ms=(time.perf_counter() - start_time) * 1000.0,
+                )
+
+            status_code = response.status if response else 200
+            final_url = page.url
+            html_content = await page.content()
+
+            # Extract DOM indicators
+            extracted = extract_dom_indicators(html_content, final_url)
+
+            return SandboxResult(
+                url=url,
+                final_url=final_url,
+                status_code=status_code,
+                reachable=True,
+                has_password_input=extracted["has_password_input"],
+                external_form_actions=extracted["external_form_actions"],
+                anchor_domain_mismatches=extracted["anchor_domain_mismatches"],
+                dom_features=extracted,
+                m_dom=1,
+                execution_time_ms=(time.perf_counter() - start_time) * 1000.0,
+            )
+
+        except Exception as exc:
+            # If route abort or response handler caught SSRF violation, report SSRF violation
+            if ssrf_violation:
+                err_msg = f"SSRF violation intercepted during redirect to: {ssrf_violation[0]}"
+            else:
+                err_msg = f"Navigation failed: {type(exc).__name__}: {str(exc)}"
+
+            return SandboxResult(
+                url=url,
+                reachable=False,
+                m_dom=0,
+                error_message=err_msg,
+                execution_time_ms=(time.perf_counter() - start_time) * 1000.0,
+            )
+
+        finally:
+            # Clean up context and browser in finally block
+            if context:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+            if browser:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+            try:
+                await playwright_instance.stop()
+            except Exception:
+                pass

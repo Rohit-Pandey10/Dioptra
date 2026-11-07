@@ -1,4 +1,4 @@
-"""Tests verifying that every service module is independently importable and stubs adhere to contracts."""
+"""Tests verifying that every service module is independently importable and defined properly."""
 
 import pytest
 
@@ -64,18 +64,17 @@ def test_import_tier1_models():
 def test_import_tier2_sandbox():
     from services.tier2_sandbox.celery_app import celery_app, investigate_url_task
     from services.tier2_sandbox.dom_scorer import DOMScorer
-    from services.tier2_sandbox.playwright_worker import is_ssrf_safe
+    from services.tier2_sandbox.playwright_worker import is_ssrf_safe, run_sandbox_investigation
 
     assert celery_app is not None
+    assert investigate_url_task is not None
+    assert run_sandbox_investigation is not None
+
     scorer = DOMScorer()
-    with pytest.raises(NotImplementedError):
-        scorer.score_dom({})
+    assert scorer.score_dom({}) == 0.0
 
-    with pytest.raises(NotImplementedError):
-        is_ssrf_safe("http://127.0.0.1")
-
-    with pytest.raises(NotImplementedError):
-        investigate_url_task("http://example.com")
+    # SSRF guard is fully implemented
+    assert not is_ssrf_safe("http://127.0.0.1")
 
 
 def test_import_xai():
@@ -100,9 +99,7 @@ def test_import_forensics():
     from services.forensics.hop_analyzer import HopAnalyzer
 
     hop = HopAnalyzer()
-    with pytest.raises(NotImplementedError):
-        hop.parse_hops([])
+    assert hop.parse_hops([]) == []
 
     clusterer = CampaignGraphClusterer()
-    with pytest.raises(NotImplementedError):
-        clusterer.get_all_clusters()
+    assert clusterer.get_all_clusters() == []
