@@ -1,0 +1,71 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# Linter & Formatter
+.ruff_cache/
+.mypy_cache/
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Model artifacts & weights (no binary weights checked in)
+*.onnx
+*.bin
+*.pt
+*.pth
+*.joblib
+*.model
+services/**/weights/*
+!services/**/weights/.gitkeep
+
+# IDEs & OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Knowledge graph
+graphify-out/

@@ -1,0 +1,85 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dioptra"
+version = "0.1.0"
+description = "An explainable, two-tier multi-modal phishing detection framework"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+    { name = "Dioptra Team", email = "team@dioptra.local" }
+]
+dependencies = [
+    "pydantic>=2.6.0,<3.0.0",
+    "pydantic-settings>=2.2.0,<3.0.0",
+    "fastapi>=0.110.0,<1.0.0",
+    "uvicorn>=0.28.0,<1.0.0",
+    "python-dotenv>=1.0.1,<2.0.0",
+    "redis>=5.0.0,<9.0.0",
+    "celery>=5.3.6,<6.0.0",
+    "networkx>=3.2.0,<4.0.0",
+    "beautifulsoup4>=4.12.0,<5.0.0",
+    "tldextract>=5.1.0,<6.0.0",
+    "idna>=3.6,<4.0",
+    "dnspython>=2.6.0,<3.0.0",
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.3.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.3.0",
+    "httpx>=0.27.0",
+]
+sandbox = [
+    "playwright>=1.42.0",
+    "playwright-stealth>=1.0.6",
+    "lightgbm>=4.3.0",
+]
+ml = [
+    "lightgbm>=4.3.0",
+    "catboost>=1.2.3",
+    "scikit-learn>=1.4.0",
+    "torch>=2.2.0",
+    "transformers>=4.38.0",
+    "onnxruntime>=1.17.0",
+    "shap>=0.44.1",
+]
+forensics = [
+    "pyspf>=2.0.14",
+    "dkimpy>=1.1.5",
+    "geoip2>=4.8.0",
+]
+all = [
+    "dioptra[dev,sandbox,ml,forensics]",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["core", "services"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = "-ra -q --strict-markers"
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "sla: Latency SLA benchmark tests",
+    "xfail_stub: Tests for stubs that raise NotImplementedError",
+    "sandbox: Tier 2 Playwright sandbox tests",
+]
