@@ -2,6 +2,8 @@
 
 import pytest
 
+from core.schemas import ModalityScores
+
 
 def test_import_gateway():
     from services.gateway.app import app, create_app
@@ -21,23 +23,18 @@ def test_import_parser():
     )
     from services.parser.mime_parser import extract_urls, parse_mime_email
 
-    with pytest.raises(NotImplementedError):
-        parse_mime_email(b"Subject: Test\n\nBody")
+    parsed = parse_mime_email(b"Subject: Test\n\nBody")
+    assert parsed.subject == "Test"
 
-    with pytest.raises(NotImplementedError):
-        extract_urls("Click here: http://example.com")
+    urls = extract_urls("Click here: http://example.com")
+    assert urls == ["http://example.com"]
 
-    with pytest.raises(NotImplementedError):
-        extract_authentication_results({})
+    auth = extract_authentication_results({})
+    assert auth.spf == "none"
 
-    with pytest.raises(NotImplementedError):
-        verify_spf("1.2.3.4", "example.com")
-
-    with pytest.raises(NotImplementedError):
-        verify_dkim(b"test")
-
-    with pytest.raises(NotImplementedError):
-        verify_dmarc("example.com", "pass", "pass")
+    assert verify_spf("1.2.3.4", "example.com") in ("none", "pass", "fail")
+    assert verify_dkim(b"test") in ("none", "pass", "fail")
+    assert verify_dmarc("example.com", "pass", "pass")["status"] == "pass"
 
 
 def test_import_tier1_models():
@@ -54,11 +51,13 @@ def test_import_tier1_models():
     with pytest.raises(NotImplementedError):
         text_engine.predict_proba("hello")
 
-    with pytest.raises(NotImplementedError):
-        compute_probabilistic_or(None)  # type: ignore
+    # Meta-fusion is implemented for real in Phase 3
+    scores = ModalityScores(p_email=0.5, p_url=0.5)
+    p_or = compute_probabilistic_or(scores)
+    assert 0.0 <= p_or <= 1.0
 
-    with pytest.raises(NotImplementedError):
-        fuse_modalities(None)  # type: ignore
+    verdict = fuse_modalities(scores)
+    assert verdict.p_fused == p_or
 
 
 def test_import_tier2_sandbox():

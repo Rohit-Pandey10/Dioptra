@@ -104,7 +104,9 @@ def is_ssrf_safe(url: str, allow_localhost: bool = False) -> bool:
     hostname_lower = hostname.lower()
 
     # Check for localhost aliases
-    if hostname_lower in ("localhost", "localhost.localdomain") or hostname_lower.endswith(".localhost"):
+    if hostname_lower in ("localhost", "localhost.localdomain") or hostname_lower.endswith(
+        ".localhost"
+    ):
         return allow_local
 
     # Resolve IP addresses (handles both raw IP literals and DNS hostnames)
@@ -133,7 +135,14 @@ def is_ssrf_safe(url: str, allow_localhost: bool = False) -> bool:
         if allow_local and addr.is_loopback:
             continue
 
-        if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_reserved or addr.is_unspecified:
+        if (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        ):
             return False
 
         for net in DISALLOWED_NETWORKS:

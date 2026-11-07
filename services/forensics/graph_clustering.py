@@ -140,7 +140,9 @@ class CampaignGraphClusterer:
         for node in component:
             node_type = self.graph.nodes[node].get("type")
             if node_type == "incident":
-                incidents.append(self.graph.nodes[node].get("incident_id") or node.replace("incident:", ""))
+                incidents.append(
+                    self.graph.nodes[node].get("incident_id") or node.replace("incident:", "")
+                )
             elif node_type == "subnet":
                 subnets.append(self.graph.nodes[node].get("subnet", ""))
             elif node_type == "domain":
