@@ -43,9 +43,10 @@ def test_import_tier1_models():
     from services.tier1_models.url_engine import LexicalURLEngine
 
     url_engine = LexicalURLEngine()
-    assert len(url_engine.FEATURE_NAMES) == 15
-    with pytest.raises(NotImplementedError):
-        url_engine.predict_proba("http://example.com")
+    assert len(url_engine.FEATURE_NAMES) >= 15
+    assert url_engine.is_loaded
+    p_example = url_engine.predict_proba("http://example.com")
+    assert p_example is not None and 0.0 <= p_example <= 1.0
 
     text_engine = DistilBertTextEngine()
     with pytest.raises(NotImplementedError):
