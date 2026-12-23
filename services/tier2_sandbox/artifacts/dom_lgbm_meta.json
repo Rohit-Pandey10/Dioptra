@@ -1,0 +1,147 @@
+{
+  "model_type": "lightgbm_binary",
+  "dataset": "phreshphish/phreshphish",
+  "train_shards": [
+    "data/dom/phreshphish_train_000.parquet",
+    "data/dom/phreshphish_train_001.parquet"
+  ],
+  "test_shards": [
+    "data/dom/phreshphish_test_000.parquet"
+  ],
+  "feature_names": [
+    "has_password_input",
+    "password_input_count",
+    "external_form_action_count",
+    "anchor_domain_mismatch_count",
+    "total_forms",
+    "total_anchors",
+    "total_inputs",
+    "hidden_input_count",
+    "email_input_count",
+    "insecure_form_count",
+    "null_or_empty_form_action_count",
+    "external_anchor_ratio",
+    "null_anchor_ratio",
+    "external_script_ratio",
+    "external_resource_ratio",
+    "external_favicon_flag",
+    "iframe_count",
+    "missing_title_flag",
+    "meta_refresh_flag",
+    "script_tag_count",
+    "html_length_log",
+    "visible_text_ratio",
+    "auth_lure_cue_count",
+    "right_click_block_flag"
+  ],
+  "num_boost_round": 353,
+  "cv_best_iterations": [
+    378,
+    426,
+    208,
+    198,
+    353
+  ],
+  "platt_calibration": {
+    "coef": 1.001307084675954,
+    "intercept": 0.5193509666098903,
+    "input": "raw_margin"
+  },
+  "split_audit": {
+    "train_rows": 6780,
+    "train_pos_rate": 0.4428,
+    "train_domains": 3849,
+    "test_rows": 1000,
+    "test_pos_rate": 0.453,
+    "test_domains": 797,
+    "domain_overlap_count": 115,
+    "unseen_test_rows": 749
+  },
+  "test_metrics_at_050": {
+    "threshold": 0.5,
+    "roc_auc": 0.9387306237918246,
+    "pr_auc": 0.9353042458053475,
+    "f1": 0.8498845265588915,
+    "precision": 0.8910411622276029,
+    "recall": 0.8123620309050773,
+    "fpr": 0.08226691042047532,
+    "brier": 0.10141558459784324,
+    "log_loss": 0.33163848529367285,
+    "ece": 0.05795646465676117
+  },
+  "test_metrics_at_085": {
+    "threshold": 0.85,
+    "roc_auc": 0.9387306237918246,
+    "pr_auc": 0.9353042458053475,
+    "f1": 0.7310344827586207,
+    "precision": 0.9742647058823529,
+    "recall": 0.5849889624724062,
+    "fpr": 0.012797074954296161,
+    "brier": 0.10141558459784324,
+    "log_loss": 0.33163848529367285,
+    "ece": 0.05795646465676117
+  },
+  "test_metrics_unseen_domains_at_050": {
+    "threshold": 0.5,
+    "roc_auc": 0.9232492118064967,
+    "pr_auc": 0.9283968049570368,
+    "f1": 0.8311688311688312,
+    "precision": 0.8834355828220859,
+    "recall": 0.784741144414169,
+    "fpr": 0.09947643979057591,
+    "brier": 0.11869300528682429,
+    "log_loss": 0.3819960497978007,
+    "ece": 0.07384240915386381
+  },
+  "top_features_by_gain": [
+    {
+      "feature": "total_anchors",
+      "gain": 38814.99
+    },
+    {
+      "feature": "html_length_log",
+      "gain": 12633.03
+    },
+    {
+      "feature": "script_tag_count",
+      "gain": 11360.1
+    },
+    {
+      "feature": "external_anchor_ratio",
+      "gain": 9982.07
+    },
+    {
+      "feature": "visible_text_ratio",
+      "gain": 7772.62
+    },
+    {
+      "feature": "iframe_count",
+      "gain": 6117.48
+    },
+    {
+      "feature": "null_anchor_ratio",
+      "gain": 4918.98
+    },
+    {
+      "feature": "external_resource_ratio",
+      "gain": 4500.44
+    },
+    {
+      "feature": "total_inputs",
+      "gain": 4439.76
+    },
+    {
+      "feature": "external_script_ratio",
+      "gain": 3773.31
+    },
+    {
+      "feature": "auth_lure_cue_count",
+      "gain": 3059.68
+    },
+    {
+      "feature": "hidden_input_count",
+      "gain": 1705.4
+    }
+  ],
+  "avg_scoring_latency_ms": 0.0393
+}

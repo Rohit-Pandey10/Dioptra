@@ -3,6 +3,7 @@
 import asyncio
 import ipaddress
 import logging
+import math
 import os
 import re
 import socket
@@ -52,6 +53,15 @@ _DOMAIN_TEXT_RE = re.compile(
 )
 
 
+_AUTH_LURE_RE = re.compile(
+    r"\b(verify|suspended|sign\s*in|log\s*in|password|confirm|wallet|account|security|otp|2fa|credential)\b",
+    re.IGNORECASE,
+)
+
+# Offline tldextract instance (never downloads PSL over the network at runtime)
+_OFFLINE_TLD_EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=False)
+
+
 def get_effective_domain(url: str) -> str:
     """Extract registered domain or IP host identifier from URL for comparison."""
     parsed = urlparse(url)
@@ -65,7 +75,7 @@ def get_effective_domain(url: str) -> str:
     except ValueError:
         pass
 
-    ext = tldextract.extract(url)
+    ext = _OFFLINE_TLD_EXTRACT(url)
     if ext.domain and ext.suffix:
         return f"{ext.domain}.{ext.suffix}".lower()
     return host
@@ -153,39 +163,73 @@ def is_ssrf_safe(url: str, allow_localhost: bool = False) -> bool:
 
 
 def extract_dom_indicators(html_content: str, current_url: str) -> dict:
-    """Extract password inputs, external form actions, and anchor domain mismatches using BeautifulSoup."""
-    soup = BeautifulSoup(html_content, "html.parser")
+    """Extract DOM structural indicators offline using BeautifulSoup.
 
-    # 1. Password input detection
-    password_inputs = soup.find_all("input", attrs={"type": re.compile(r"^password$", re.I)})
+    Preserves the original 6 keys and adds complementary structural features
+    used by the calibrated LightGBM DOMScorer.
+    """
+    html_text = html_content or ""
+    soup = BeautifulSoup(html_text, "html.parser")
+    current_domain = get_effective_domain(current_url)
+    page_is_https = urlparse(current_url).scheme.lower() == "https"
+
+    # 1. Input indicators
+    all_inputs = soup.find_all("input")
+    password_inputs = [
+        inp for inp in all_inputs if str(inp.get("type", "")).strip().lower() == "password"
+    ]
     has_password_input = len(password_inputs) > 0
     password_count = len(password_inputs)
+    hidden_input_count = sum(
+        1 for inp in all_inputs if str(inp.get("type", "")).strip().lower() == "hidden"
+    )
+    email_input_count = sum(
+        1
+        for inp in all_inputs
+        if str(inp.get("type", "")).strip().lower() == "email"
+        or any(
+            kw in f"{inp.get('name', '')} {inp.get('id', '')}".lower()
+            for kw in ("email", "user", "login", "passwd")
+        )
+    )
 
     # 2. Form actions detection
     external_form_actions: list[str] = []
-    current_domain = get_effective_domain(current_url)
+    insecure_form_count = 0
+    null_or_empty_form_action_count = 0
 
     forms = soup.find_all("form")
     for form in forms:
-        action = form.get("action", "").strip()
+        action = str(form.get("action", "")).strip()
         if not action or action.startswith("#") or action.lower().startswith("javascript:"):
+            null_or_empty_form_action_count += 1
             continue
         resolved_action = urljoin(current_url, action)
-        action_domain = get_effective_domain(resolved_action)
+        action_scheme = urlparse(resolved_action).scheme.lower()
+        if action_scheme == "http" and page_is_https:
+            insecure_form_count += 1
+        elif action.lower().startswith("http://"):
+            insecure_form_count += 1
 
+        action_domain = get_effective_domain(resolved_action)
         if action_domain and current_domain and action_domain != current_domain:
             external_form_actions.append(resolved_action)
 
-    # 3. Anchor text vs href domain mismatch detection
+    # 3. Anchor text vs href domain mismatch + link ratios
     anchor_mismatches: list[dict[str, str]] = []
     anchors = soup.find_all("a", href=True)
+    null_anchor_count = 0
+    external_anchor_count = 0
     for a in anchors:
-        href = a["href"].strip()
+        href = str(a["href"]).strip()
         if not href or href.startswith("#") or href.lower().startswith("javascript:"):
+            null_anchor_count += 1
             continue
 
         resolved_href = urljoin(current_url, href)
         href_domain = get_effective_domain(resolved_href)
+        if href_domain and current_domain and href_domain != current_domain:
+            external_anchor_count += 1
 
         visible_text = a.get_text(separator=" ", strip=True)
         match = _DOMAIN_TEXT_RE.search(visible_text)
@@ -203,13 +247,94 @@ def extract_dom_indicators(html_content: str, current_url: str) -> dict:
                     }
                 )
 
+    total_anchors = len(anchors)
+    external_anchor_ratio = external_anchor_count / total_anchors if total_anchors else 0.0
+    null_anchor_ratio = null_anchor_count / total_anchors if total_anchors else 0.0
+
+    # 4. External scripts, resources, and favicon
+    scripts = soup.find_all("script")
+    script_srcs = [str(s.get("src", "")).strip() for s in scripts if s.get("src")]
+    external_script_count = sum(
+        1
+        for src in script_srcs
+        if (dom := get_effective_domain(urljoin(current_url, src)))
+        and current_domain
+        and dom != current_domain
+    )
+    external_script_ratio = external_script_count / len(script_srcs) if script_srcs else 0.0
+
+    resource_urls: list[str] = []
+    for img in soup.find_all("img", src=True):
+        resource_urls.append(str(img["src"]).strip())
+    external_favicon_flag = 0
+    for link in soup.find_all("link", href=True):
+        href = str(link["href"]).strip()
+        resource_urls.append(href)
+        rel_val = " ".join(link.get("rel", [])).lower() if isinstance(link.get("rel"), list) else str(link.get("rel", "")).lower()
+        if "icon" in rel_val:
+            fav_dom = get_effective_domain(urljoin(current_url, href))
+            if fav_dom and current_domain and fav_dom != current_domain:
+                external_favicon_flag = 1
+
+    external_resource_count = sum(
+        1
+        for res in resource_urls
+        if res
+        and not res.startswith("data:")
+        and (dom := get_effective_domain(urljoin(current_url, res)))
+        and current_domain
+        and dom != current_domain
+    )
+    external_resource_ratio = external_resource_count / len(resource_urls) if resource_urls else 0.0
+
+    # 5. Structural cues (iframes, title, meta refresh, visible text, credential cues)
+    iframe_count = len(soup.find_all(["iframe", "frame"]))
+    title_tag = soup.find("title")
+    title_text = title_tag.get_text(strip=True) if title_tag else ""
+    missing_title_flag = 0 if title_text else 1
+
+    meta_refresh_flag = 0
+    for meta in soup.find_all("meta"):
+        if str(meta.get("http-equiv", "")).strip().lower() == "refresh":
+            meta_refresh_flag = 1
+            break
+
+    visible_text = soup.get_text(separator=" ", strip=True)
+    html_len = len(html_text)
+    html_length_log = round(math.log1p(html_len), 6)
+    visible_text_ratio = round(min(1.0, len(visible_text) / max(1, html_len)), 6)
+    auth_lure_cue_count = len(_AUTH_LURE_RE.findall(f"{title_text} {visible_text[:4000]}"))
+    right_click_block_flag = 1 if re.search(r"oncontextmenu\s*=", html_text, re.I) else 0
+
     return {
+        # Original 6 keys (kept 100% backwards-compatible)
         "has_password_input": has_password_input,
         "password_input_count": password_count,
         "external_form_actions": external_form_actions,
         "anchor_domain_mismatches": anchor_mismatches,
         "total_forms": len(forms),
-        "total_anchors": len(anchors),
+        "total_anchors": total_anchors,
+        # Extended structural DOM features
+        "external_form_action_count": len(external_form_actions),
+        "anchor_domain_mismatch_count": len(anchor_mismatches),
+        "total_inputs": len(all_inputs),
+        "hidden_input_count": hidden_input_count,
+        "email_input_count": email_input_count,
+        "insecure_form_count": insecure_form_count,
+        "null_or_empty_form_action_count": null_or_empty_form_action_count,
+        "external_anchor_ratio": round(external_anchor_ratio, 6),
+        "null_anchor_ratio": round(null_anchor_ratio, 6),
+        "external_script_ratio": round(external_script_ratio, 6),
+        "external_resource_ratio": round(external_resource_ratio, 6),
+        "external_favicon_flag": external_favicon_flag,
+        "iframe_count": iframe_count,
+        "missing_title_flag": missing_title_flag,
+        "meta_refresh_flag": meta_refresh_flag,
+        "script_tag_count": len(scripts),
+        "html_length_log": html_length_log,
+        "visible_text_ratio": visible_text_ratio,
+        "auth_lure_cue_count": auth_lure_cue_count,
+        "right_click_block_flag": right_click_block_flag,
     }
 
 
