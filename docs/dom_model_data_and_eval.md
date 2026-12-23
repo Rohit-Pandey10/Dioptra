@@ -43,6 +43,19 @@ All 24 structural features are extracted offline via the exact production `extra
 
 ---
 
-## 4. Known Limitation
+## 4. Feature Ablation (Page-Size Shortcut Check)
+Single-fold domain-grouped ablation (`StratifiedGroupKFold`, train `6,780` -> temporal test `1,000`):
+
+| Configuration | Features | ROC-AUC | PR-AUC | F1@0.50 | `BENIGN_HTML` Score |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `full_24_features` | 24 | `0.9366` | `0.9323` | `0.8035` | `0.8773` |
+| `drop_html_length_log` | 23 | `0.9281` | `0.9199` | `0.7765` | `0.5742` |
+| `drop_html_len_and_total_anchors` | 22 | `0.9190` | `0.9117` | `0.7913` | `0.4205` |
+| `cap_total_anchors_50_drop_html_len` | 23 | `0.9252` | `0.9183` | `0.7847` | `0.5596` |
+| `security_only_core` | 21 | `0.9133` | `0.9037` | `0.7933` | `0.5276` |
+
+Dropping both `html_length_log` and `total_anchors` only reduces ROC-AUC by **-0.0176** (`0.9366 -> 0.9190`), confirming that the vast majority of discriminative power comes from structural/security cues rather than raw page size—while cutting the false-positive score on tiny 15-line `BENIGN_HTML` fixtures from `0.8773` down to `0.4205`.
+
+## 5. Known Limitation
 - **Minimal synthetic HTML stubs:** Because real benign websites typically carry rich navigation, scripts, and larger HTML (`total_anchors` and `html_length_log` are the top two signals on PhreshPhish), ultra-minimal 10–15 line synthetic HTML test fixtures (like `BENIGN_HTML` in `tests/sandbox/fixture_server.py`) look structurally similar to stripped-down phishing landing pages and score high (`0.8995`) under the real LightGBM model. The deterministic rule-based fallback (`DOMScorer(model_path="/nonexistent")`) scores `BENIGN_HTML` at `0.05`.
 - **Pairing for fusion:** Held-out `p_dom` predictions matching `fusion_harness.py` are exported to `results/dom_scorer_test_preds.csv`. Scaling training up to additional `phreshphish` shards is straightforward via `python -m scripts.train_dom_model --train-parquets ...`.

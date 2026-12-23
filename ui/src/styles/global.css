@@ -675,6 +675,16 @@ textarea {
   color: var(--color-stub-accent);
 }
 
+.stub-strip--live {
+  border-block-end-color: var(--color-pass-border);
+  background-color: var(--color-pass-surface);
+  color: var(--color-pass-ink);
+}
+
+.stub-strip--live svg {
+  color: var(--color-pass-accent);
+}
+
 /* Scrollable body inside right pane */
 .inspect-scroll {
   flex: 1;

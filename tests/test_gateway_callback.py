@@ -17,7 +17,8 @@ def _pin_stub_tier1(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_sandbox_callback_high_risk():
+async def test_sandbox_callback_high_risk(monkeypatch: pytest.MonkeyPatch):
+    _pin_stub_tier1(monkeypatch)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         sandbox_result = SandboxResult(

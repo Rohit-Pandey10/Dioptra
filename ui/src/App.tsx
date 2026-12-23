@@ -5,10 +5,10 @@ import { DioptraMark } from './components/Icons';
 import { InputPanel } from './components/InputPanel';
 import { StubNotice } from './components/StubNotice';
 import { UserView } from './components/UserView';
-import { ApiError, checkHealth, scanInline } from './utils/api';
+import { ApiError, checkHealth, getScanVerdict, scanInline } from './utils/api';
 import { SAMPLE_EMLS } from './samples';
 import type { SampleEml } from './samples';
-import type { Verdict } from './types/api';
+import type { ModelMode, Verdict } from './types/api';
 
 type ActiveTab = 'user' | 'analyst';
 type HealthState = 'checking' | 'ok' | 'offline';
@@ -16,6 +16,9 @@ type HealthState = 'checking' | 'ok' | 'offline';
 export function App() {
   const [health, setHealth] = useState<HealthState>('checking');
   const [healthDetail, setHealthDetail] = useState<string>('Checking gateway...');
+  const [modelMode, setModelMode] = useState<ModelMode | null>(null);
+  const [engineStatus, setEngineStatus] = useState<Record<string, string> | null>(null);
+  const [isPollingTier2, setIsPollingTier2] = useState(false);
   const [rawEml, setRawEml] = useState('');
   const [sourceLabel, setSourceLabel] = useState<string | null>(null);
   const [sourceBytes, setSourceBytes] = useState<number | null>(null);
@@ -36,6 +39,8 @@ export function App() {
       .then((res) => {
         setHealth('ok');
         setHealthDetail(res.service ? `Gateway online` : 'Gateway online');
+        setModelMode(res.model_mode ?? null);
+        setEngineStatus(res.engine_status ?? null);
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -100,6 +105,9 @@ export function App() {
     try {
       const result = await scanInline(rawEml, controller.signal);
       setVerdict(result);
+      if (result.engine_status) {
+        setEngineStatus(result.engine_status);
+      }
       setScannedSource(labelSnapshot);
       setScannedAt(new Date().toLocaleTimeString());
       setHealth('ok');
@@ -122,6 +130,20 @@ export function App() {
       if (scanAbortRef.current === controller) {
         setIsScanning(false);
       }
+    }
+  };
+
+  const handlePollTier2 = async () => {
+    if (!verdict?.scan_id) return;
+    setIsPollingTier2(true);
+    try {
+      const updated = await getScanVerdict(verdict.scan_id);
+      setVerdict(updated);
+      setScannedAt(new Date().toLocaleTimeString());
+    } catch {
+      // Keep current verdict if polling fails
+    } finally {
+      setIsPollingTier2(false);
     }
   };
 
@@ -227,7 +249,10 @@ export function App() {
             )}
           </div>
 
-          <StubNotice />
+          <StubNotice
+            modelMode={modelMode}
+            engineStatus={verdict?.engine_status ?? engineStatus}
+          />
 
           <div className="inspect-scroll">
             {isScanning ? (
@@ -258,7 +283,11 @@ export function App() {
               activeTab === 'user' ? (
                 <UserView verdict={verdict} />
               ) : (
-                <AnalystView verdict={verdict} />
+                <AnalystView
+                  verdict={verdict}
+                  onRefreshScan={verdict.queued_for_tier2 && verdict.scan_id ? handlePollTier2 : undefined}
+                  isRefreshing={isPollingTier2}
+                />
               )
             ) : (
               <div className="empty-canvas">
@@ -273,30 +302,40 @@ export function App() {
                   <div className="pipeline-row">
                     <span className="pipeline-row__name">Tier-1 text &amp; URL</span>
                     <span className="pipeline-row__desc">
-                      Keyword/lexical stubs until trained ONNX weights are loaded
+                      DistilBERT INT8 ONNX + 23-feature LightGBM URL scorer (with stub fallback)
                     </span>
-                    <span className="pipeline-row__state">stub active</span>
+                    <span className="pipeline-row__state">
+                      {engineStatus
+                        ? `${engineStatus.text ?? 'stub'} / ${engineStatus.url ?? 'stub'}`
+                        : 'checking'}
+                    </span>
                   </div>
                   <div className="pipeline-row">
                     <span className="pipeline-row__name">Tier-2 DOM sandbox</span>
                     <span className="pipeline-row__desc">
-                      Asynchronous webhook only; no lookup/polling endpoint exists
+                      24-feature LightGBM DOMScorer · async callback + GET /api/v1/scan/&#123;scan_id&#125;
                     </span>
-                    <span className="pipeline-row__state">not retrievable</span>
+                    <span className="pipeline-row__state">
+                      {engineStatus?.dom ?? 'checking'}
+                    </span>
                   </div>
                   <div className="pipeline-row">
-                    <span className="pipeline-row__name">No-evidence guard</span>
+                    <span className="pipeline-row__name">Fusion &amp; routing</span>
                     <span className="pipeline-row__desc">
-                      <code className="mono">modality_mask [0,0,0]</code> or <code className="mono">no_evidence</code> shown unassessed
+                      Calibrated mask-aware late fusion · <code className="mono">[0,0,0]</code> returns <code className="mono">no_evidence</code>
                     </span>
-                    <span className="pipeline-row__state">enforced</span>
+                    <span className="pipeline-row__state">
+                      {engineStatus?.fusion ?? 'checking'}
+                    </span>
                   </div>
                   <div className="pipeline-row">
-                    <span className="pipeline-row__name">Auth, forensics &amp; XAI</span>
+                    <span className="pipeline-row__name">Single-pass XAI</span>
                     <span className="pipeline-row__desc">
-                      Not populated by current inline scan response
+                      TreeSHAP feature attributions + user banner &amp; SOC Markdown triage card
                     </span>
-                    <span className="pipeline-row__state">not available</span>
+                    <span className="pipeline-row__state">
+                      {engineStatus?.xai ?? 'checking'}
+                    </span>
                   </div>
                 </div>
 

@@ -36,15 +36,18 @@ export function UserView({ verdict }: UserViewProps) {
           ) : null}
         </div>
         <h2 className="verdict-band__headline">{display.headline}</h2>
-        <p className="verdict-band__summary">{display.summary}</p>
+        <p className="verdict-band__summary">
+          {verdict.xai_explanation?.banner_message ?? display.summary}
+        </p>
       </div>
 
       {verdict.queued_for_tier2 ? (
         <div className="tier2-band" role="note">
           <ClockIcon />
           <p>
-            <strong>Tier-2 sandbox queued — later result unavailable here.</strong> The gateway set{' '}
-            <code className="mono">queued_for_tier2: true</code> (dispatch may be deferred if Redis/Celery is offline). This API does not expose a lookup or polling endpoint to retrieve a later Tier-2 result, so none is fetched or simulated.
+            <strong>Queued for Tier-2 DOM inspection.</strong> Scan ID:{' '}
+            <code className="mono">{verdict.scan_id ?? 'unavailable'}</code>. Switch to Analyst view to refresh the latest verdict from{' '}
+            <code className="mono">GET /api/v1/scan/&#123;scan_id&#125;</code>.
           </p>
         </div>
       ) : null}

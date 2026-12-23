@@ -3,19 +3,21 @@ import {
   deriveRiskDisplay,
   formatMaskBit,
   formatScore,
+  formatScoreTag,
   hasNoEvidence,
   NO_EVIDENCE_TEXT,
   NOT_AVAILABLE_TEXT,
-  STUB_SCORE_LABEL,
 } from '../utils/verdict';
 import type { Verdict } from '../types/api';
 import { ClockIcon, HelpCircleIcon } from './Icons';
 
 interface AnalystViewProps {
   verdict: Verdict;
+  onRefreshScan?: () => void;
+  isRefreshing?: boolean;
 }
 
-export function AnalystView({ verdict }: AnalystViewProps) {
+export function AnalystView({ verdict, onRefreshScan, isRefreshing = false }: AnalystViewProps) {
   const [copied, setCopied] = useState(false);
   const noEvidence = hasNoEvidence(verdict);
   const display = deriveRiskDisplay(verdict);
@@ -34,10 +36,10 @@ export function AnalystView({ verdict }: AnalystViewProps) {
   };
 
   const kpis = [
-    { key: 'p_fused', value: verdict.p_fused, note: STUB_SCORE_LABEL },
-    { key: 'p_email', value: scores?.p_email ?? null, note: STUB_SCORE_LABEL },
-    { key: 'p_url', value: scores?.p_url ?? null, note: STUB_SCORE_LABEL },
-    { key: 'p_dom', value: scores?.p_dom ?? null, note: `${STUB_SCORE_LABEL} · Tier-2` },
+    { key: 'p_fused', value: verdict.p_fused, note: formatScoreTag('p_fused', verdict.engine_status) },
+    { key: 'p_email', value: scores?.p_email ?? null, note: formatScoreTag('p_email', verdict.engine_status) },
+    { key: 'p_url', value: scores?.p_url ?? null, note: formatScoreTag('p_url', verdict.engine_status) },
+    { key: 'p_dom', value: scores?.p_dom ?? null, note: formatScoreTag('p_dom', verdict.engine_status) },
   ];
 
   const canPlotRuler = !noEvidence && verdict.p_fused !== null && !Number.isNaN(verdict.p_fused);
@@ -165,16 +167,42 @@ export function AnalystView({ verdict }: AnalystViewProps) {
             <dt>queued_for_tier2</dt>
             <dd className="mono">{String(verdict.queued_for_tier2)}</dd>
           </div>
+          <div className="ledger-row">
+            <dt>scan_id</dt>
+            <dd className="mono">{verdict.scan_id ?? NOT_AVAILABLE_TEXT}</dd>
+          </div>
+          <div className="ledger-row">
+            <dt>engine_status</dt>
+            <dd className="mono">
+              {verdict.engine_status && Object.keys(verdict.engine_status).length > 0
+                ? Object.entries(verdict.engine_status)
+                    .map(([k, v]) => `${k}=${v}`)
+                    .join(' · ')
+                : NOT_AVAILABLE_TEXT}
+            </dd>
+          </div>
         </dl>
       </section>
 
       {verdict.queued_for_tier2 ? (
         <div className="tier2-band" role="note">
           <ClockIcon />
-          <p>
-            <strong>No Tier-2 lookup endpoint:</strong> the gateway only accepts{' '}
-            <code className="mono">POST /api/v1/sandbox/callback</code> from the Celery worker and does not return a scan ID or expose a GET endpoint for later Tier-2 results.
-          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-3)', flex: 1 }}>
+            <p>
+              <strong>Queued for Tier-2 sandbox:</strong> poll{' '}
+              <code className="mono">GET /api/v1/scan/{verdict.scan_id ?? '{scan_id}'}</code> for the re-fused DOM verdict once the Celery worker completes.
+            </p>
+            {onRefreshScan ? (
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={onRefreshScan}
+                disabled={isRefreshing}
+              >
+                {isRefreshing ? 'Refreshing…' : 'Check Tier-2 result'}
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -245,9 +273,14 @@ export function AnalystView({ verdict }: AnalystViewProps) {
             <dt>xai_explanation</dt>
             <dd className={verdict.xai_explanation ? '' : 'muted'}>
               {verdict.xai_explanation ? (
-                <pre className="json-pre" style={{ padding: 0 }}>
-                  {JSON.stringify(verdict.xai_explanation, null, 2)}
-                </pre>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+                  <div>{verdict.xai_explanation.summary}</div>
+                  {verdict.xai_explanation.soc_narrative ? (
+                    <pre className="json-pre" style={{ padding: 'var(--space-2)', maxHeight: '220px' }}>
+                      {verdict.xai_explanation.soc_narrative}
+                    </pre>
+                  ) : null}
+                </div>
               ) : (
                 `${NOT_AVAILABLE_TEXT} (null from POST /api/v1/scan/inline)`
               )}

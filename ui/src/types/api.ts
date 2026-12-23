@@ -50,9 +50,15 @@ export interface Verdict {
   modality_scores: ModalityScores | null;
   xai_explanation: XAIExplanation | null;
   forensic_report: ForensicReport | null;
+  scan_id?: string | null;
+  engine_status?: Record<string, string>;
 }
+
+export type ModelMode = 'live' | 'partial_stub' | 'stub';
 
 export interface HealthResponse {
   status: string;
   service?: string;
+  model_mode?: ModelMode;
+  engine_status?: Record<string, string>;
 }

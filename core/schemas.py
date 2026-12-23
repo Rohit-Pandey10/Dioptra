@@ -258,3 +258,11 @@ class Verdict(BaseModel):
     forensic_report: ForensicReport | None = Field(
         default=None, description="Decoupled forensic attribution details"
     )
+    scan_id: str | None = Field(
+        default=None,
+        description="Correlation ID for async Tier-2 polling via GET /api/v1/scan/{scan_id}",
+    )
+    engine_status: dict[str, str] = Field(
+        default_factory=dict,
+        description="Active runtime mode per engine (e.g. text=onnx_int8|stub, url=lgbm|stub, dom=lgbm|fallback, fusion=...)",
+    )

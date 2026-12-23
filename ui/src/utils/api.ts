@@ -98,3 +98,23 @@ export async function scanInline(rawEml: string, signal?: AbortSignal): Promise<
 
   return parsed;
 }
+
+export async function getScanVerdict(scanId: string, signal?: AbortSignal): Promise<Verdict> {
+  const response = await fetch(`/api/v1/scan/${encodeURIComponent(scanId)}`, {
+    method: 'GET',
+    signal,
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new ApiError(
+      `GET /api/v1/scan/${scanId} returned HTTP ${response.status}.`,
+      response.status,
+      text.slice(0, 400) || undefined
+    );
+  }
+  const parsed: unknown = JSON.parse(text);
+  if (!isVerdictLike(parsed)) {
+    throw new ApiError('Gateway returned an unexpected Verdict schema.', response.status);
+  }
+  return parsed;
+}

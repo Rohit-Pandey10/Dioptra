@@ -70,8 +70,8 @@ Scale:
 - Verdict mount uses a subtle `160ms` opacity + `4px` rise (`prefers-reduced-motion: reduce` disables all motion).
 
 ## 6. Hard UI Integrity Rules
-1. Show `Test build: stub scores, not real detection` prominently on **both** User view and Analyst view.
+1. Dynamically reflect backend `model_mode` / `engine_status` from `/api/v1/health` and `Verdict`: show green `Live models active (...)` when real models are loaded, or amber `Test build: stub scores, not real detection` / `Fallback stub active` when any Tier-1 engine is stubbed.
 2. If `modality_mask` is `[0, 0, 0]` or `status === "no_evidence"`, display `No evidence - not assessed` with neutral `--color-unassessed-*` tokens — never `Low risk` or safe/green.
 3. Missing/null scores (`p_fused`, `p_email`, `p_url`, `p_dom`) always render as `not available` — never `0`, `0%`, or safe.
-4. Every model score is labeled `STUB - not a trained model`.
+4. Label each score with its actual runtime source (`DistilBERT INT8 ONNX`, `LightGBM (23-feat)`, `Meta-stacker (synthetic_paired)`, or `STUB - not a trained model`).
 5. Hostile `.eml` text is plain text only. Zero `dangerouslySetInnerHTML`, zero `<a>` links, zero `<img>` tags.

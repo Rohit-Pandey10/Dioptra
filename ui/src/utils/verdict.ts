@@ -1,4 +1,4 @@
-import type { Verdict } from '../types/api';
+import type { ModelMode, Verdict } from '../types/api';
 
 export type DisplayTone = 'unassessed' | 'pass' | 'ambiguous' | 'flag' | 'block';
 
@@ -6,6 +6,42 @@ export const STUB_BANNER_TEXT = 'Test build: stub scores, not real detection';
 export const STUB_SCORE_LABEL = 'STUB - not a trained model';
 export const NOT_AVAILABLE_TEXT = 'not available';
 export const NO_EVIDENCE_TEXT = 'No evidence - not assessed';
+
+export function resolveModelMode(
+  engineStatus?: Record<string, string> | null,
+  explicitMode?: ModelMode | null
+): ModelMode {
+  if (explicitMode) return explicitMode;
+  if (!engineStatus || Object.keys(engineStatus).length === 0) return 'stub';
+  const textLive = engineStatus.text === 'onnx_int8';
+  const urlLive = engineStatus.url === 'lgbm';
+  if (textLive && urlLive) return 'live';
+  if (textLive || urlLive) return 'partial_stub';
+  return 'stub';
+}
+
+export function formatScoreTag(
+  key: 'p_fused' | 'p_email' | 'p_url' | 'p_dom',
+  engineStatus?: Record<string, string> | null
+): string {
+  if (!engineStatus || Object.keys(engineStatus).length === 0) {
+    return STUB_SCORE_LABEL;
+  }
+  if (key === 'p_email') {
+    return engineStatus.text === 'onnx_int8' ? 'DistilBERT INT8 ONNX' : STUB_SCORE_LABEL;
+  }
+  if (key === 'p_url') {
+    return engineStatus.url === 'lgbm' ? 'LightGBM (23-feat)' : STUB_SCORE_LABEL;
+  }
+  if (key === 'p_dom') {
+    return engineStatus.dom === 'lgbm' ? 'LightGBM (24-feat) · Tier-2' : `${STUB_SCORE_LABEL} · Tier-2`;
+  }
+  const fusion = engineStatus.fusion ?? 'noisy_or_default';
+  if (fusion.startsWith('meta_stacker:')) {
+    return `Meta-stacker (${fusion.slice('meta_stacker:'.length)})`;
+  }
+  return fusion === 'noisy_or_default' ? 'Probabilistic-OR (uncalibrated)' : fusion;
+}
 
 /**
  * Returns true when modality_mask is explicitly [0, 0, 0] (all zeros).
@@ -28,10 +64,11 @@ export interface RiskDisplay {
 
 /**
  * Maps Verdict.status (and modality_mask=[0,0,0] override) to UI display copy.
- * Note: core/schemas.py does not include a risk_level field; this label is
- * strictly derived from verdict.status (or modality_mask when all zeros).
  */
 export function deriveRiskDisplay(verdict: Verdict): RiskDisplay {
+  const mode = resolveModelMode(verdict.engine_status);
+  const isStub = mode !== 'live';
+
   if (hasNoEvidence(verdict)) {
     return {
       tone: 'unassessed',
@@ -47,10 +84,11 @@ export function deriveRiskDisplay(verdict: Verdict): RiskDisplay {
     case 'pass':
       return {
         tone: 'pass',
-        headline: 'Low risk indicator (stub)',
+        headline: isStub ? 'Low risk indicator (stub)' : 'Low risk — no phishing signals triggered',
         riskLabel: 'Low risk',
-        summary:
-          'This inline scan scored below the pass threshold. Because stub models are active, do not rely on this verdict for real mail safety.',
+        summary: isStub
+          ? 'This inline scan scored below the pass threshold. Because fallback stub models are active, do not rely on this verdict for real mail safety.'
+          : 'The fused inline score landed below the pass threshold (0.35). Confirm unexpected payment or credential requests independently.',
         isNoEvidence: false,
       };
     case 'ambiguous':
@@ -59,7 +97,7 @@ export function deriveRiskDisplay(verdict: Verdict): RiskDisplay {
         headline: 'Needs deeper review — ambiguous risk',
         riskLabel: 'Ambiguous risk',
         summary:
-          'The inline score landed in the ambiguous band and includes a URL. Proceed with caution; Tier-2 webpage inspection cannot be retrieved by this API.',
+          'The inline score landed in the ambiguous band (0.35–0.85) and includes a URL queued for Tier-2 webpage inspection.',
         isNoEvidence: false,
       };
     case 'flag':
@@ -86,7 +124,7 @@ export function deriveRiskDisplay(verdict: Verdict): RiskDisplay {
         headline: 'High risk — treat as malicious',
         riskLabel: 'High risk',
         summary:
-          'The inline score exceeded the block threshold. Do not click links, reply with sensitive details, or open attachments.',
+          'The inline score exceeded the block threshold (0.85). Do not click links, reply with sensitive details, or open attachments.',
         isNoEvidence: false,
       };
   }

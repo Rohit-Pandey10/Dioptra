@@ -83,15 +83,12 @@ def test_import_xai():
     from services.xai.treeshap_engine import TreeSHAPEngine
 
     xai_engine = TreeSHAPEngine()
-    with pytest.raises(NotImplementedError):
-        xai_engine.explain_url_features({})
+    assert xai_engine.explain_url_features({}) == {}
+    assert xai_engine.explain_dom_features({}) == {}
 
     dummy_verdict = Verdict(status=VerdictStatus.PASS, p_fused=0.1)
-    with pytest.raises(NotImplementedError):
-        format_user_warning_banner(dummy_verdict)
-
-    with pytest.raises(NotImplementedError):
-        format_soc_narrative(dummy_verdict)
+    assert isinstance(format_user_warning_banner(dummy_verdict), str)
+    assert "PASS" in format_soc_narrative(dummy_verdict)
 
 
 def test_import_forensics():

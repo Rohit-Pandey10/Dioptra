@@ -260,3 +260,38 @@ async def test_scan_inline_html_only_payload_extracts_email_text():
     assert verdict["modality_scores"]["modality_mask"] == [1, 0, 0]
     assert verdict["modality_scores"]["p_email"] >= 0.40
     assert verdict["status"] != VerdictStatus.NO_EVIDENCE.value
+
+
+@pytest.mark.asyncio
+async def test_health_exposes_engine_status_and_scan_get_endpoint():
+    """GET /api/v1/health reports model_mode/engine_status, and GET /api/v1/scan/{scan_id} returns stored verdicts."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        h = await client.get("/api/v1/health")
+        assert h.status_code == 200
+        hdata = h.json()
+        assert hdata["model_mode"] in ("live", "partial_stub", "stub")
+        assert {"text", "url", "dom", "fusion", "xai"}.issubset(hdata["engine_status"].keys())
+
+        missing = await client.get("/api/v1/scan/does-not-exist-xyz")
+        assert missing.status_code == 404
+
+        scan_resp = await client.post(
+            "/api/v1/scan/inline",
+            json=EmailPayload(
+                message_id="<poll-test-001@example.com>",
+                subject="Hello",
+                body_plain="Please read https://example.com/digest/december",
+            ).model_dump(),
+        )
+        assert scan_resp.status_code == 200
+        verdict = scan_resp.json()
+        assert verdict["scan_id"] == "<poll-test-001@example.com>"
+        assert verdict["engine_status"]
+        assert verdict["xai_explanation"] is not None
+        assert verdict["xai_explanation"]["banner_message"]
+        assert verdict["xai_explanation"]["soc_narrative"]
+
+        polled = await client.get("/api/v1/scan/%3Cpoll-test-001@example.com%3E")
+        assert polled.status_code == 200
+        assert polled.json()["scan_id"] == verdict["scan_id"]
