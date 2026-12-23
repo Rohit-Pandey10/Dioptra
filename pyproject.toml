@@ -56,8 +56,14 @@ forensics = [
     "dkimpy>=1.1.5",
     "geoip2>=4.8.0",
 ]
+eval = [
+    "numpy>=1.26.0,<3.0.0",
+    "pandas>=2.2.0,<4.0.0",
+    "scikit-learn>=1.4.0,<2.0.0",
+    "matplotlib>=3.8.0,<4.0.0",
+]
 all = [
-    "dioptra[dev,sandbox,ml,forensics]",
+    "dioptra[dev,sandbox,ml,forensics,eval]",
 ]
 
 [tool.hatch.build.targets.wheel]
