@@ -1,0 +1,19 @@
+From: notifications@example.com
+To: employee@example.com
+Subject: Please verify your workspace preferences
+Message-ID: <sample-02-ambiguous@example.com>
+Date: Wed, 23 Dec 2026 10:15:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Authentication-Results: mx.example.com;
+	spf=pass smtp.mailfrom=example.com;
+	dkim=pass header.d=example.com;
+	dmarc=pass action=none header.from=example.com
+
+Hi there,
+
+As part of our routine end-of-year cleanup, please verify your notification settings when you have a moment:
+https://example.com/account/login
+
+Thank you,
+Workspace Operations

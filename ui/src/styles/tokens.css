@@ -1,0 +1,98 @@
+/* Single CSS token source mirroring /DESIGN.md */
+
+:root {
+  /* Surfaces & hairlines */
+  --color-bg: #ffffff;
+  --color-rail: #f8f9fb;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f1f3f6;
+  --color-surface-code: #f6f7f9;
+  --color-border: #e4e7ec;
+  --color-border-strong: #cfd5df;
+
+  /* Ink */
+  --color-ink: #0f1419;
+  --color-ink-secondary: #3f4756;
+  --color-ink-muted: #667085;
+
+  /* Control accent */
+  --color-accent: #111827;
+  --color-accent-hover: #1f2937;
+  --color-accent-ink: #ffffff;
+  --color-focus: #1d4ed8;
+
+  /* Semantic: pass (never used for [0,0,0] / no_evidence) */
+  --color-pass-surface: #f2faf5;
+  --color-pass-accent: #1f7a44;
+  --color-pass-border: #b7e1c6;
+  --color-pass-ink: #114b29;
+  --color-pass-badge: #dff3e7;
+
+  /* Semantic: ambiguous */
+  --color-ambiguous-surface: #fffaf0;
+  --color-ambiguous-accent: #b87307;
+  --color-ambiguous-border: #ecd098;
+  --color-ambiguous-ink: #6e4200;
+  --color-ambiguous-badge: #fcedcd;
+
+  /* Semantic: flag */
+  --color-flag-surface: #fff6f0;
+  --color-flag-accent: #c24c0e;
+  --color-flag-border: #efc2a3;
+  --color-flag-ink: #7c2d06;
+  --color-flag-badge: #fce4d4;
+
+  /* Semantic: block */
+  --color-block-surface: #fff3f3;
+  --color-block-accent: #b92b2b;
+  --color-block-border: #ebbbbb;
+  --color-block-ink: #7a1a1a;
+  --color-block-badge: #fbdada;
+
+  /* Semantic: unassessed / no_evidence */
+  --color-unassessed-surface: #f3f4f6;
+  --color-unassessed-accent: #667085;
+  --color-unassessed-border: #cbd2dc;
+  --color-unassessed-ink: #2c3545;
+  --color-unassessed-badge: #e4e7ec;
+
+  /* Semantic: stub notice */
+  --color-stub-surface: #faf8f3;
+  --color-stub-accent: #a68b44;
+  --color-stub-border: #e3d9c0;
+  --color-stub-ink: #5c491c;
+  --color-stub-badge: #f0eadb;
+
+  /* Typography (max 2 font families, zero remote requests) */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "Cascadia Code", "Liberation Mono", Menlo, Consolas, monospace;
+
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-xl: 1.5rem;
+  --text-kpi: 1.75rem;
+
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Radii */
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+
+  /* Motion */
+  --duration-fast: 130ms;
+  --duration-normal: 180ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Shell geometry */
+  --topbar-height: 48px;
+}

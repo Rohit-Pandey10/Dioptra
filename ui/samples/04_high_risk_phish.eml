@@ -1,0 +1,19 @@
+From: security-alerts@example.com
+To: user@example.com
+Subject: Urgent: account suspended - immediate verification needed
+Message-ID: <sample-04-high-risk@example.com>
+Date: Wed, 23 Dec 2026 12:45:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Authentication-Results: mx.example.com;
+	spf=fail smtp.mailfrom=example.com;
+	dkim=fail header.d=example.com;
+	dmarc=fail action=reject header.from=example.com
+
+Attention,
+
+Your mailbox credentials will expire today. Your account will be suspended unless you complete an immediate password reset and verify your banking login below:
+
+https://example.com/account/security/verify/login/session/update?ref=sample-test-harmless-placeholder
+
+Do not ignore this notice.

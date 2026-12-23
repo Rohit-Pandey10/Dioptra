@@ -1,0 +1,21 @@
+From: newsletter@example.com
+To: reader@example.com
+Subject: Monthly Engineering Digest - December
+Message-ID: <sample-01-benign@example.com>
+Date: Wed, 23 Dec 2026 09:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Authentication-Results: mx.example.com;
+	spf=pass smtp.mailfrom=example.com;
+	dkim=pass header.d=example.com;
+	dmarc=pass action=none header.from=example.com
+
+Hello team,
+
+Here is the December engineering digest with notes from the recent architecture review and upcoming Q1 milestones.
+
+Read the full notes on our internal portal:
+https://example.com/digest/december
+
+Best regards,
+Engineering Communications
