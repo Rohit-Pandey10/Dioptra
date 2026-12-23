@@ -1,0 +1,18 @@
+From: finance-desk@example.com
+To: payroll@example.com
+Subject: Urgent request before end of day
+Message-ID: <sample-03-bec-no-link@example.com>
+Date: Wed, 23 Dec 2026 11:30:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Authentication-Results: mx.example.com;
+	spf=softfail smtp.mailfrom=example.com;
+	dkim=none;
+	dmarc=none header.from=example.com
+
+Hi,
+
+I am stepping into a meeting right now. Please confirm whether we can schedule a wire transfer before the cutoff today. Reply directly to this thread with the updated bank details so we can finalize things quickly.
+
+Regards,
+Accounts Team
