@@ -19,7 +19,7 @@ from core.schemas import (
     VerdictStatus,
 )
 from services.parser.header_auth import extract_authentication_results
-from services.parser.mime_parser import extract_urls, parse_mime_email
+from services.parser.mime_parser import extract_urls, html_to_text, parse_mime_email
 from services.tier1_models.meta_fusion import fuse_modalities, load_meta_fusion_artifact
 from services.tier1_models.text_engine import DistilBertTextEngine
 from services.tier1_models.url_engine import LexicalURLEngine
@@ -196,18 +196,21 @@ async def scan_inline(payload: EmailPayload) -> Verdict:
         parsed: ParsedEmail = parse_mime_email(payload.raw_eml)
     else:
         auth = extract_authentication_results(payload.headers)
+        body_plain = payload.body_plain or ""
+        if not body_plain.strip() and payload.body_html:
+            body_plain = html_to_text(payload.body_html)
         parsed = ParsedEmail(
             message_id=payload.message_id,
             sender=payload.sender or "",
             recipient=payload.recipient or "",
             subject=payload.subject or "",
-            body_plain=payload.body_plain or "",
+            body_plain=body_plain,
             body_html=payload.body_html,
             headers=payload.headers,
             auth=auth,
         )
-        if payload.body_plain or payload.body_html:
-            parsed.extracted_urls = extract_urls(parsed.body_plain, parsed.body_html)
+        if body_plain or payload.body_html:
+            parsed.extracted_urls = extract_urls(body_plain, payload.body_html)
 
     # 2. Tier 1 Model Scoring (uses real engines when loaded, else stub fallbacks)
     _ensure_runtime_models()
@@ -257,10 +260,14 @@ async def scan_inline(payload: EmailPayload) -> Verdict:
             from services.tier2_sandbox.celery_app import investigate_url_task
 
             callback_url = _build_callback_url()
-            investigate_url_task.delay(
-                url=target_url,
-                callback_url=callback_url,
-                scan_id=scan_id,
+            # retry=False prevents offline Redis broker retries from blocking the <50 ms Tier-1 SLA
+            investigate_url_task.apply_async(
+                kwargs={
+                    "url": target_url,
+                    "callback_url": callback_url,
+                    "scan_id": scan_id,
+                },
+                retry=False,
             )
             logger.info(
                 "Enqueued Tier-2 sandbox task for URL: %s (scan_id=%s)", target_url, scan_id

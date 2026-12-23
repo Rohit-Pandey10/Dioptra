@@ -1,6 +1,6 @@
 """Tests for MIME email parser and authentication header analysis."""
 
-from services.parser.header_auth import extract_authentication_results
+from services.parser.header_auth import extract_authentication_results, verify_dmarc
 from services.parser.mime_parser import extract_urls, parse_mime_email
 
 SAMPLE_EML = """From: Security Team <security@bank-alert.com>
@@ -70,5 +70,39 @@ def test_extract_authentication_results():
     auth = extract_authentication_results(headers)
     assert auth.spf == "pass"
     assert auth.dkim == "pass"
+    assert auth.dkim_domain == "legit.com"
     assert auth.dmarc == "pass"
     assert auth.dmarc_aligned is True
+
+
+def test_forged_bottom_auth_results_does_not_overwrite_mta_header():
+    """Topmost (receiving MTA) Authentication-Results must win over attacker-forged bottom header."""
+    forged_eml = (
+        "Authentication-Results: mx.corp.org; spf=fail; dkim=fail; dmarc=fail\n"
+        "From: billing@legit.com\n"
+        "To: victim@corp.org\n"
+        "Subject: Invoice\n"
+        "Authentication-Results: forged.attacker; spf=pass smtp.mailfrom=legit.com; dkim=pass header.d=legit.com; dmarc=pass\n"
+        "\n"
+        "Body text\n"
+    )
+    parsed = parse_mime_email(forged_eml)
+    assert parsed.auth.spf == "fail"
+    assert parsed.auth.dkim == "fail"
+    assert parsed.auth.dmarc == "fail"
+    assert parsed.auth.dmarc_aligned is False
+
+
+def test_verify_dmarc_rejects_substring_domain_spoofing():
+    """evilpaypal.com must never align with paypal.com."""
+    spoofed_dkim = verify_dmarc("evilpaypal.com", "fail", "pass", dkim_domain="paypal.com")
+    assert spoofed_dkim["aligned"] is False
+    assert spoofed_dkim["status"] == "fail"
+
+    spoofed_spf = verify_dmarc("paypal.com", "pass", "fail", spf_domain="evilpaypal.com")
+    assert spoofed_spf["aligned"] is False
+    assert spoofed_spf["status"] == "fail"
+
+    valid_subdomain = verify_dmarc("mail.paypal.com", "fail", "pass", dkim_domain="paypal.com")
+    assert valid_subdomain["aligned"] is True
+    assert valid_subdomain["status"] == "pass"

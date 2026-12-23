@@ -17,6 +17,11 @@ _URL_REGEX = re.compile(
 )
 
 
+def html_to_text(html: str) -> str:
+    """Extract visible plain text from an HTML fragment."""
+    return BeautifulSoup(html, "html.parser").get_text(separator=" ", strip=True)
+
+
 def extract_urls(body_text: str, body_html: str | None = None) -> list[str]:
     """Extract deduplicated, normalized absolute URLs from plain text and HTML bodies.
 
@@ -90,10 +95,15 @@ def parse_mime_email(raw_content: bytes | str) -> ParsedEmail:
     # Extract Received headers
     received_headers = [str(h) for h in msg.get_all("Received", [])]
 
-    # Extract all headers into a dictionary
+    # Keep the topmost (newest, MTA-added) header value for duplicate names so
+    # attacker-injected bottom headers (e.g. forged Authentication-Results) cannot overwrite it.
     headers_dict: dict[str, str] = {}
+    seen_lower: set[str] = set()
     for key, val in msg.items():
-        headers_dict[key] = str(val)
+        key_lower = key.lower()
+        if key_lower not in seen_lower:
+            seen_lower.add(key_lower)
+            headers_dict[key] = str(val)
 
     # Extract body parts
     body_plain_parts: list[str] = []
@@ -135,8 +145,7 @@ def parse_mime_email(raw_content: bytes | str) -> ParsedEmail:
 
     # If only HTML is present, derive plain text via BeautifulSoup
     if not plain_text and html_text:
-        soup = BeautifulSoup(html_text, "html.parser")
-        plain_text = soup.get_text(separator=" ", strip=True)
+        plain_text = html_to_text(html_text)
 
     # Extract URLs
     urls = extract_urls(plain_text, html_text)

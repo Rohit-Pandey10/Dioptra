@@ -26,6 +26,11 @@ celery_app.conf.update(
     worker_concurrency=settings.CELERY_WORKER_CONCURRENCY,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
+    broker_connection_retry=False,
+    broker_transport_options={
+        "socket_connect_timeout": 0.5,
+        "socket_timeout": 0.5,
+    },
 )
 
 
