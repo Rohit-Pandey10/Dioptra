@@ -231,3 +231,23 @@ async def test_scan_inline_loads_production_artifact_and_engines(tmp_path, monke
         assert verdict["p_fused"] > 0.99
     finally:
         router_mod.reset_runtime_models()
+
+
+@pytest.mark.asyncio
+async def test_scan_inline_html_only_payload_extracts_email_text():
+    """HTML-only EmailPayload (no raw_eml, no body_plain) must still score email text (m_email=1)."""
+    payload = EmailPayload(
+        sender="alerts@bank.example",
+        recipient="user@corp.local",
+        body_html="<html><body><p>URGENT: Verify your password immediately.</p></body></html>",
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/api/v1/scan/inline", json=payload.model_dump())
+
+    assert response.status_code == 200
+    verdict = response.json()
+    assert verdict["modality_scores"]["modality_mask"] == [1, 0, 0]
+    assert verdict["modality_scores"]["p_email"] >= 0.40
+    assert verdict["status"] != VerdictStatus.NO_EVIDENCE.value

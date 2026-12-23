@@ -71,12 +71,12 @@ async def test_sandbox_callback_refuses_with_tier1_scores(monkeypatch):
     """Tier-2 callback must re-fuse DOM probability with stored Tier-1 email & URL scores."""
     dispatched: dict[str, object] = {}
 
-    def _fake_delay(*, url: str, callback_url: str | None = None, scan_id: str | None = None):
-        dispatched.update({"url": url, "callback_url": callback_url, "scan_id": scan_id})
+    def _fake_apply_async(*, kwargs: dict, retry: bool = True):
+        dispatched.update({**kwargs, "retry": retry})
 
     from services.tier2_sandbox.celery_app import investigate_url_task
 
-    monkeypatch.setattr(investigate_url_task, "delay", _fake_delay)
+    monkeypatch.setattr(investigate_url_task, "apply_async", _fake_apply_async)
 
     scan_id = "<refuse-test-001@corp.local>"
     payload = EmailPayload(
@@ -95,6 +95,7 @@ async def test_sandbox_callback_refuses_with_tier1_scores(monkeypatch):
         assert t1_data["status"] == VerdictStatus.AMBIGUOUS.value
         assert t1_data["queued_for_tier2"] is True
         assert dispatched["scan_id"] == scan_id
+        assert dispatched["retry"] is False
         assert "0.0.0.0" not in str(dispatched["callback_url"])
 
         p_email = t1_data["modality_scores"]["p_email"]
@@ -130,7 +131,7 @@ async def test_sandbox_callback_unreachable_preserves_tier1_risk(monkeypatch):
     """Unreachable Tier-2 page with stored Tier-1 scores must preserve Tier-1 fused risk (never hardcoded 0.40 or PASS)."""
     from services.tier2_sandbox.celery_app import investigate_url_task
 
-    monkeypatch.setattr(investigate_url_task, "delay", lambda **kwargs: None)
+    monkeypatch.setattr(investigate_url_task, "apply_async", lambda **kwargs: None)
 
     scan_id = "<unreachable-refuse-002@corp.local>"
     payload = EmailPayload(

@@ -14,8 +14,17 @@ _SPF_DOMAIN_RE = re.compile(
     re.I,
 )
 _DKIM_DOMAIN_RE = re.compile(
-    r"\bheader\.(?:i|d)\s*=\s*([a-zA-Z0-9][-a-zA-Z0-9]*(?:\.[a-zA-Z0-9][-a-zA-Z0-9]*)+)", re.I
+    r"\bheader\.(?:i|d)\s*=\s*@?([a-zA-Z0-9][-a-zA-Z0-9]*(?:\.[a-zA-Z0-9][-a-zA-Z0-9]*)+)", re.I
 )
+
+
+def _domains_aligned(sender_domain: str, auth_domain: str) -> bool:
+    """Check strict/subdomain domain alignment without substring spoofing."""
+    s = sender_domain.strip().lower().lstrip("@")
+    a = auth_domain.strip().lower().lstrip("@")
+    if not s or not a:
+        return False
+    return s == a or s.endswith(f".{a}") or a.endswith(f".{s}")
 
 
 def extract_authentication_results(headers: dict[str, str] | list[tuple[str, str]]) -> AuthResult:
@@ -27,10 +36,12 @@ def extract_authentication_results(headers: dict[str, str] | list[tuple[str, str
     Returns:
         AuthResult containing parsed SPF, DKIM, and DMARC statuses.
     """
-    if isinstance(headers, list):
-        headers_dict = {k.lower(): v for k, v in headers}
-    else:
-        headers_dict = {k.lower(): v for k, v in headers.items()}
+    headers_dict: dict[str, str] = {}
+    items = headers if isinstance(headers, list) else headers.items()
+    for k, v in items:
+        k_lower = k.lower()
+        if k_lower not in headers_dict:
+            headers_dict[k_lower] = v
 
     spf_status = "none"
     dkim_status = "none"
@@ -77,17 +88,9 @@ def extract_authentication_results(headers: dict[str, str] | list[tuple[str, str
         from_domain = from_header.split("@")[-1].strip(" >").lower()
 
     if from_domain:
-        if (
-            spf_status == "pass"
-            and spf_domain
-            and (from_domain == spf_domain or from_domain.endswith(f".{spf_domain}"))
-        ):
+        if spf_status == "pass" and spf_domain and _domains_aligned(from_domain, spf_domain):
             dmarc_aligned = True
-        elif (
-            dkim_status == "pass"
-            and dkim_domain
-            and (from_domain == dkim_domain or from_domain.endswith(f".{dkim_domain}"))
-        ):
+        elif dkim_status == "pass" and dkim_domain and _domains_aligned(from_domain, dkim_domain):
             dmarc_aligned = True
 
     return AuthResult(
@@ -123,13 +126,17 @@ def verify_dkim(raw_message: bytes) -> str:
 
 
 def verify_dmarc(
-    sender_domain: str, spf_result: str, dkim_result: str, dkim_domain: str | None = None
+    sender_domain: str,
+    spf_result: str,
+    dkim_result: str,
+    dkim_domain: str | None = None,
+    spf_domain: str | None = None,
 ) -> dict[str, Any]:
     """Evaluate DMARC alignment and policy based on RFC 7489."""
     aligned = False
-    if spf_result == "pass":
+    if spf_result == "pass" and (spf_domain is None or _domains_aligned(sender_domain, spf_domain)):
         aligned = True
-    elif dkim_result == "pass" and dkim_domain and sender_domain.endswith(dkim_domain):
+    elif dkim_result == "pass" and dkim_domain and _domains_aligned(sender_domain, dkim_domain):
         aligned = True
 
     status = "pass" if aligned else "fail"
