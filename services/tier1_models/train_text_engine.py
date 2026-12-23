@@ -229,9 +229,10 @@ def _build_dataloader(texts: list[str], labels: list[int], tokenizer, max_length
             return {"text": self.items[idx], "label": self.targets[idx]}
 
     def collate_fn(batch: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+        char_cap = max_length * 10
         encoded = tokenizer(
-            [row["text"] for row in batch],
-            padding=True,
+            [row["text"][:char_cap] for row in batch],
+            padding="max_length",
             truncation=True,
             max_length=max_length,
             return_tensors="pt",
@@ -360,7 +361,10 @@ def compute_metrics(y_true, y_prob, threshold: float = 0.5) -> dict[str, float]:
 
 def export_and_quantize_onnx(model, tokenizer, output_dir: Path, max_length: int, keep_fp32: bool) -> Path:
     """Export PyTorch transformer to ONNX and apply dynamic INT8 quantization."""
+    import inspect
+
     import torch
+    import torch.nn as nn
     from onnxruntime.quantization import QuantType, quantize_dynamic
 
     model_cpu = model.to("cpu")
@@ -374,33 +378,58 @@ def export_and_quantize_onnx(model, tokenizer, output_dir: Path, max_length: int
         max_length=min(max_length, 64),
     )
 
+    has_token_type_ids = "token_type_ids" in dummy
     input_names = ["input_ids", "attention_mask"]
     dynamic_axes = {
         "input_ids": {0: "batch_size", 1: "sequence_length"},
         "attention_mask": {0: "batch_size", 1: "sequence_length"},
         "logits": {0: "batch_size"},
     }
-    dummy_inputs = (dummy["input_ids"], dummy["attention_mask"])
+    dummy_inputs: tuple[Any, ...] = (dummy["input_ids"], dummy["attention_mask"])
 
-    if "token_type_ids" in dummy:
+    class _OnnxLogitsWrapper(nn.Module):
+        def __init__(self, inner: nn.Module, use_token_type_ids: bool) -> None:
+            super().__init__()
+            self.inner = inner
+            self.use_token_type_ids = use_token_type_ids
+
+        def forward(
+            self,
+            input_ids: torch.Tensor,
+            attention_mask: torch.Tensor,
+            token_type_ids: torch.Tensor | None = None,
+        ) -> torch.Tensor:
+            if self.use_token_type_ids and token_type_ids is not None:
+                return self.inner(
+                    input_ids=input_ids,
+                    attention_mask=attention_mask,
+                    token_type_ids=token_type_ids,
+                ).logits
+            return self.inner(input_ids=input_ids, attention_mask=attention_mask).logits
+
+    if has_token_type_ids:
         input_names.append("token_type_ids")
         dynamic_axes["token_type_ids"] = {0: "batch_size", 1: "sequence_length"}
         dummy_inputs = (dummy["input_ids"], dummy["attention_mask"], dummy["token_type_ids"])
+
+    wrapper = _OnnxLogitsWrapper(model_cpu, use_token_type_ids=has_token_type_ids)
+    wrapper.eval()
 
     fp32_path = output_dir / "model_fp32.onnx"
     int8_path = output_dir / "model_int8.onnx"
 
     LOGGER.info("Exporting FP32 ONNX model to %s ...", fp32_path)
-    torch.onnx.export(
-        model_cpu,
-        dummy_inputs,
-        str(fp32_path),
-        input_names=input_names,
-        output_names=["logits"],
-        dynamic_axes=dynamic_axes,
-        opset_version=17,
-        do_constant_folding=True,
-    )
+    export_kwargs: dict[str, Any] = {
+        "input_names": input_names,
+        "output_names": ["logits"],
+        "dynamic_axes": dynamic_axes,
+        "opset_version": 17,
+        "do_constant_folding": True,
+    }
+    if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+        export_kwargs["dynamo"] = False
+
+    torch.onnx.export(wrapper, dummy_inputs, str(fp32_path), **export_kwargs)
 
     LOGGER.info("Quantizing ONNX model to INT8 at %s ...", int8_path)
     quantize_dynamic(
@@ -537,7 +566,12 @@ def train(config: TrainConfig) -> dict[str, Any]:
         num_labels=2,
     )
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if torch.cuda.is_available():
+        device = torch.device("cuda")
+    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        device = torch.device("mps")
+    else:
+        device = torch.device("cpu")
     model.to(device)
     LOGGER.info("Training %s on %s", config.model_name, device)
 
@@ -590,7 +624,7 @@ def train(config: TrainConfig) -> dict[str, Any]:
     )
 
     use_amp = config.use_fp16 and device.type == "cuda"
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp) if use_amp else None
 
     best_score = -1.0
     best_state: dict[str, torch.Tensor] | None = None
@@ -598,22 +632,43 @@ def train(config: TrainConfig) -> dict[str, Any]:
     for epoch in range(1, config.epochs + 1):
         model.train()
         running_loss = 0.0
-        for batch in train_loader:
+        epoch_start = time.perf_counter()
+        num_steps = len(train_loader)
+        for step, batch in enumerate(train_loader, start=1):
             labels = batch.pop("labels").to(device)
             inputs = {k: v.to(device) for k, v in batch.items()}
             optimizer.zero_grad()
 
-            with torch.amp.autocast("cuda", enabled=use_amp):
+            if scaler is not None:
+                with torch.amp.autocast("cuda", enabled=True):
+                    outputs = model(**inputs)
+                    loss = criterion(outputs.logits, labels)
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
                 outputs = model(**inputs)
                 loss = criterion(outputs.logits, labels)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                optimizer.step()
 
-            scaler.scale(loss).backward()
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            scaler.step(optimizer)
-            scaler.update()
             scheduler.step()
             running_loss += float(loss.item())
+
+            if step == 1 or step % 50 == 0 or step == num_steps:
+                elapsed = time.perf_counter() - epoch_start
+                LOGGER.info(
+                    "Epoch %d/%d | step %d/%d | loss=%.4f | elapsed=%.1fs",
+                    epoch,
+                    config.epochs,
+                    step,
+                    num_steps,
+                    running_loss / step,
+                    elapsed,
+                )
 
         val_logits, val_labels = _predict_logits_torch(model, val_loader, device)
         val_probs = logits_to_phishing_probs(val_logits, temperature=1.0)

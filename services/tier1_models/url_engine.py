@@ -463,20 +463,36 @@ class LexicalURLEngine:
         "non_standard_port_flag",
     ]
 
+    @staticmethod
+    def _resolve_model_path(model_path: str | Path | None) -> Path:
+        """Resolve a model file, registry directory, or bundled default artifact."""
+        if model_path is None:
+            return DEFAULT_MODEL_PATH
+        candidate = Path(model_path)
+        if candidate.is_dir():
+            for rel in (Path("url_lgbm.txt"), Path("url_engine/url_lgbm.txt")):
+                nested = candidate / rel
+                if nested.is_file():
+                    return nested
+            if DEFAULT_MODEL_PATH.is_file():
+                return DEFAULT_MODEL_PATH
+        return candidate
+
     def __init__(self, model_path: str | Path | None = None) -> None:
         """Initialize the URL engine and load LightGBM weights if available.
 
         Args:
-            model_path: Optional path to a saved LightGBM Booster text file.
+            model_path: Optional path to a saved LightGBM Booster text file or a
+                model registry directory (e.g. ``services/models/weights``).
                 Defaults to ``services/tier1_models/artifacts/url_lgbm.txt``.
         """
-        self.model_path: Path = Path(model_path) if model_path is not None else DEFAULT_MODEL_PATH
+        self.model_path: Path = self._resolve_model_path(model_path)
         self._model: Any = None
         self._calibration: dict[str, Any] | None = None
         self._metadata: dict[str, Any] = {}
         self._is_loaded: bool = False
 
-        if self.model_path.exists():
+        if self.model_path.is_file():
             self.load_model()
 
     @property
@@ -486,8 +502,10 @@ class LexicalURLEngine:
 
     def load_model(self) -> None:
         """Load the saved LightGBM Booster and optional sidecar metadata/calibration."""
-        if not self.model_path.exists():
-            raise FileNotFoundError(f"LightGBM URL model not found at: {self.model_path}")
+        resolved = self._resolve_model_path(self.model_path)
+        if not resolved.is_file():
+            raise FileNotFoundError(f"LightGBM URL model not found at: {resolved}")
+        self.model_path = resolved
 
         import lightgbm as lgb
 
@@ -602,10 +620,12 @@ class LexicalURLEngine:
             coef = float(self._calibration["coef"])
             intercept = float(self._calibration["intercept"])
             cal_input = self._calibration.get("input", "raw_margin")
-            raw_preds = self._model.predict(vectors, raw_score=(cal_input == "raw_margin"))
+            raw_preds = self._model.predict(
+                vectors, raw_score=(cal_input == "raw_margin"), num_threads=1
+            )
             probs = [_sigmoid(coef * float(v) + intercept) for v in raw_preds]
         else:
-            raw_preds = self._model.predict(vectors)
+            raw_preds = self._model.predict(vectors, num_threads=1)
             probs = [float(v) for v in raw_preds]
 
         return [float(max(0.0, min(1.0, p))) for p in probs]

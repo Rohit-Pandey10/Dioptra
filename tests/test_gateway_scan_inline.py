@@ -4,6 +4,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from core.schemas import EmailPayload, VerdictStatus
+from services.gateway import router as router_mod
 from services.gateway.app import app
 
 
@@ -53,8 +54,12 @@ async def test_scan_inline_blatant_phishing():
 
 
 @pytest.mark.asyncio
-async def test_scan_inline_ambiguous_enqueues_tier2():
+async def test_scan_inline_ambiguous_enqueues_tier2(monkeypatch):
     """Verify that an ambiguous email with a candidate link queues for Tier-2 DOM sandboxing."""
+    monkeypatch.setattr(router_mod, "_runtime_initialized", True)
+    monkeypatch.setattr(router_mod, "_meta_fusion_artifact", None)
+    monkeypatch.setattr(router_mod, "_text_engine", None)
+    monkeypatch.setattr(router_mod, "_url_engine", None)
     payload = EmailPayload(
         sender="notifications@partner-portal.com",
         recipient="victim@corp.com",
@@ -80,11 +85,15 @@ async def test_scan_inline_ambiguous_enqueues_tier2():
 
 
 @pytest.mark.asyncio
-async def test_scan_inline_zero_link_bec():
+async def test_scan_inline_zero_link_bec(monkeypatch):
     """Verify that a linkless Business Email Compromise (BEC) message
 
     evaluates m_url=0 and produces a high-confidence verdict without score dilution.
     """
+    monkeypatch.setattr(router_mod, "_runtime_initialized", True)
+    monkeypatch.setattr(router_mod, "_meta_fusion_artifact", None)
+    monkeypatch.setattr(router_mod, "_text_engine", None)
+    monkeypatch.setattr(router_mod, "_url_engine", None)
     payload = EmailPayload(
         sender="ceo-spoofed@finance-exec.com",
         recipient="cfo@corp.com",

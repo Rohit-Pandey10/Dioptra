@@ -70,5 +70,8 @@ services/**/weights/*
 # Knowledge graph
 graphify-out/
 
+# Local downloaded datasets (never commit raw datasets)
+data/
+
 # Simulated Phase 4 outputs (regenerable via python -m services.eval.fusion_harness --simulate)
 results/phase4_simulated/

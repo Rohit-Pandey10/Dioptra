@@ -1,5 +1,10 @@
 """Shared pytest fixtures for Dioptra tests."""
 
+import os
+
+# Keep OpenMP single-threaded before LightGBM/ONNX Runtime import on macOS arm64.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
 import pytest
 
 from core.schemas import EmailPayload, ModalityScores, ParsedEmail

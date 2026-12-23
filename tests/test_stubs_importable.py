@@ -49,7 +49,7 @@ def test_import_tier1_models():
     assert p_example is not None and 0.0 <= p_example <= 1.0
 
     text_engine = DistilBertTextEngine()
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError):
         text_engine.predict_proba("hello")
 
     # Meta-fusion is implemented for real in Phase 3

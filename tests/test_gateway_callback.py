@@ -4,7 +4,16 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from core.schemas import EmailPayload, SandboxResult, VerdictStatus
+from services.gateway import router as gateway_router
 from services.gateway.app import app
+
+
+def _pin_stub_tier1(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep routing/callback tests deterministic regardless of local model weights."""
+    monkeypatch.setattr(gateway_router, "_runtime_initialized", True)
+    monkeypatch.setattr(gateway_router, "_meta_fusion_artifact", None)
+    monkeypatch.setattr(gateway_router, "_text_engine", None)
+    monkeypatch.setattr(gateway_router, "_url_engine", None)
 
 
 @pytest.mark.asyncio
@@ -69,6 +78,7 @@ async def test_sandbox_callback_unreachable_without_tier1_returns_no_evidence():
 @pytest.mark.asyncio
 async def test_sandbox_callback_refuses_with_tier1_scores(monkeypatch):
     """Tier-2 callback must re-fuse DOM probability with stored Tier-1 email & URL scores."""
+    _pin_stub_tier1(monkeypatch)
     dispatched: dict[str, object] = {}
 
     def _fake_apply_async(*, kwargs: dict, retry: bool = True):
@@ -129,6 +139,7 @@ async def test_sandbox_callback_refuses_with_tier1_scores(monkeypatch):
 @pytest.mark.asyncio
 async def test_sandbox_callback_unreachable_preserves_tier1_risk(monkeypatch):
     """Unreachable Tier-2 page with stored Tier-1 scores must preserve Tier-1 fused risk (never hardcoded 0.40 or PASS)."""
+    _pin_stub_tier1(monkeypatch)
     from services.tier2_sandbox.celery_app import investigate_url_task
 
     monkeypatch.setattr(investigate_url_task, "apply_async", lambda **kwargs: None)
