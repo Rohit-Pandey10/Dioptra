@@ -27,6 +27,7 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
       - GATEWAY_HOST=0.0.0.0
       - GATEWAY_PORT=8000
+      - GATEWAY_CALLBACK_BASE_URL=http://gateway:8000
       - P_PASS=0.35
       - P_BLOCK=0.85
     depends_on:

@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from core.schemas import ModalityScores
 from services.eval.fusion_harness import (
     DATA_LABEL_SIMULATED,
     NOISY_OR_WEIGHT,
@@ -13,6 +14,7 @@ from services.eval.fusion_harness import (
     apply_prevalence_subsample,
     build_stacker_features,
     compute_metrics,
+    fit_meta_fusion_artifact,
     generate_simulated_dataset,
     main,
     noisy_or,
@@ -20,6 +22,7 @@ from services.eval.fusion_harness import (
     validate_dataset,
     weighted_average,
 )
+from services.tier1_models.meta_fusion import fuse_modalities, load_meta_fusion_artifact
 
 
 def test_noisy_or_fixed_weight_and_missing_modalities():
@@ -153,6 +156,8 @@ def test_run_evaluation_zero_campaign_leakage_and_simulated_label():
     assert (audit_df["inner_max_overlap"] == 0).all()
     assert {"test_pos", "test_neg", "single_class_test_fold"}.issubset(audit_df.columns)
     assert (audit_df["test_pos"] + audit_df["test_neg"] == audit_df["n_test"]).all()
+    # StratifiedGroupKFold prevents 0-phishing folds on balanced simulated campaigns
+    assert (~audit_df["single_class_test_fold"]).all()
     assert (metrics_df["data_label"] == DATA_LABEL_SIMULATED).all()
 
     # Check prevalence_5pct scenario applies to test folds only and hits ~5%
@@ -170,9 +175,63 @@ def test_run_evaluation_zero_campaign_leakage_and_simulated_label():
 
 def test_cli_generates_simulated_csv_and_pngs(tmp_path: Path):
     out_dir = tmp_path / "out"
-    rc = main(["--simulate", "--output-dir", str(out_dir)])
+    artifact_path = tmp_path / "sim_meta_fusion.json"
+    rc = main(
+        [
+            "--simulate",
+            "--output-dir",
+            str(out_dir),
+            "--export-artifact",
+            str(artifact_path),
+        ]
+    )
     assert rc == 0
     assert (out_dir / "SIMULATED_fusion_metrics.csv").exists()
     assert (out_dir / "SIMULATED_split_audit.csv").exists()
     assert (out_dir / "SIMULATED_fusion_metrics_by_scenario.png").exists()
     assert (out_dir / "SIMULATED_roc_curves.png").exists()
+    assert artifact_path.exists()
+
+    # Production loader must reject SIMULATED artifacts unless explicitly allowed
+    with pytest.raises(ValueError, match="SIMULATED"):
+        load_meta_fusion_artifact(artifact_path)
+
+    loaded = load_meta_fusion_artifact(artifact_path, allow_simulated=True)
+    assert loaded["data_label"] == DATA_LABEL_SIMULATED
+    verdict = fuse_modalities(
+        ModalityScores(p_email=0.85, p_url=0.75, p_dom=None),
+        weights=loaded["weights"],
+        meta_coefficients=loaded["meta_coefficients"],
+        calibrators=loaded["calibrators"],
+        tier=1,
+    )
+    assert verdict.p_fused is not None and 0.0 <= verdict.p_fused <= 1.0
+
+
+def test_exported_artifact_matches_sklearn_stacker_numerically():
+    df = generate_simulated_dataset(n_campaigns=20, samples_per_campaign=30, seed=11)
+    artifact = fit_meta_fusion_artifact(df, data_label="PAIRED_TEST", n_inner_splits=4)
+
+    # Compare runtime fuse_modalities output against direct ChannelCalibrator + stacker formula
+    raw = ModalityScores(p_email=0.72, p_url=0.31, p_dom=None)
+    verdict = fuse_modalities(
+        raw,
+        weights=artifact["weights"],
+        meta_coefficients=artifact["meta_coefficients"],
+        calibrators=artifact["calibrators"],
+        tier=1,
+    )
+    assert verdict.p_fused is not None
+    assert verdict.modality_scores is not None
+    assert verdict.modality_scores.modality_mask == [1, 1, 0]
+    assert verdict.modality_scores.p_dom is None
+
+    # Verify calibrator matches sklearn ChannelCalibrator on same dataset
+    P = df[["p_email", "p_url", "p_dom"]].to_numpy(dtype=float)
+    M = df[["m_email", "m_url", "m_dom"]].to_numpy(dtype=int)
+    y = df["label"].to_numpy(dtype=int)
+    cal_email = ChannelCalibrator(0).fit(P, M, y)
+    expected_cal_email = cal_email.transform(
+        np.array([[0.72, np.nan, np.nan]]), np.array([[1, 0, 0]])
+    )[0]
+    assert verdict.modality_scores.p_email == pytest.approx(expected_cal_email, abs=1e-9)

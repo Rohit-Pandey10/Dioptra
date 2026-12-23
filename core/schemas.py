@@ -11,6 +11,7 @@ class VerdictStatus(str, Enum):
     BLOCK = "block"
     FLAG = "flag"
     AMBIGUOUS = "ambiguous"
+    NO_EVIDENCE = "no_evidence"
 
 
 class AuthResult(BaseModel):
@@ -93,13 +94,29 @@ class ModalityScores(BaseModel):
     )
 
     @model_validator(mode="after")
-    def compute_mask_if_empty(self) -> "ModalityScores":
-        if self.modality_mask == [0, 0, 0]:
+    def validate_mask_and_scores(self) -> "ModalityScores":
+        if "modality_mask" not in self.model_fields_set:
             self.modality_mask = [
                 1 if self.p_email is not None else 0,
                 1 if self.p_url is not None else 0,
                 1 if self.p_dom is not None else 0,
             ]
+            return self
+
+        if len(self.modality_mask) != 3 or any(m not in (0, 1) for m in self.modality_mask):
+            raise ValueError(
+                "modality_mask must be a 3-element binary list [m_email, m_url, m_dom]"
+            )
+
+        for name, prob, flag in (
+            ("p_email", self.p_email, self.modality_mask[0]),
+            ("p_url", self.p_url, self.modality_mask[1]),
+            ("p_dom", self.p_dom, self.modality_mask[2]),
+        ):
+            if flag == 1 and prob is None:
+                raise ValueError(f"{name} cannot be None when its modality_mask flag is 1")
+            if flag == 0 and prob is not None:
+                raise ValueError(f"{name} is provided ({prob}) but its modality_mask flag is 0")
         return self
 
     @property
@@ -142,6 +159,10 @@ class SandboxResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     url: str = Field(description="Target URL submitted to the sandbox")
+    scan_id: str | None = Field(
+        default=None,
+        description="Optional Tier-1 scan correlation ID used to re-fuse callback results",
+    )
     final_url: str | None = Field(
         default=None, description="Destination URL after HTTP/JS redirects"
     )
@@ -209,8 +230,15 @@ class Verdict(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    status: VerdictStatus = Field(description="Decision status: pass, flag, block, ambiguous")
-    p_fused: float = Field(ge=0.0, le=1.0, description="Final fused phishing probability")
+    status: VerdictStatus = Field(
+        description="Decision status: pass, flag, block, ambiguous, no_evidence"
+    )
+    p_fused: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Final fused phishing probability (None when status is no_evidence)",
+    )
     reasons: list[str] = Field(
         default_factory=list, description="Human-readable decision rationale"
     )

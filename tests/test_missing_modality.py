@@ -1,5 +1,7 @@
 """Tests for missing modality resilience (zero-link BEC, unreachable URLs, offline DOM)."""
 
+import pytest
+
 from core.schemas import ModalityScores, VerdictStatus
 from services.tier1_models.meta_fusion import compute_probabilistic_or, fuse_modalities
 
@@ -80,3 +82,59 @@ def test_missing_dom_tier2_completion():
     assert verdict.status == VerdictStatus.FLAG
     assert verdict.queued_for_tier2 is False
     assert verdict.tier == 2
+
+
+def test_all_missing_modalities_returns_no_evidence():
+    """Rows with M=[0, 0, 0] must return NO_EVIDENCE (p_fused=None), never PASS."""
+    scores = ModalityScores()
+    assert scores.modality_mask == [0, 0, 0]
+    assert compute_probabilistic_or(scores) is None
+
+    verdict = fuse_modalities(scores, tier=1)
+    assert verdict.status == VerdictStatus.NO_EVIDENCE
+    assert verdict.p_fused is None
+    assert verdict.queued_for_tier2 is False
+
+
+def test_stacker_distinguishes_benign_observed_from_missing_via_mask():
+    """Stacker must include raw modality presence flags M so benign P=0.0 differs from m=0."""
+    coeffs = {
+        "beta_0": 0.0,
+        "beta_email": 1.0,
+        "beta_url": 1.0,
+        "beta_dom": 1.0,
+        "beta_m_email": 0.0,
+        "beta_m_url": -1.5,
+        "beta_m_dom": 0.0,
+        "gamma": 0.0,
+    }
+    url_absent = ModalityScores(p_email=0.0, p_url=None, p_dom=None)
+    url_benign = ModalityScores(p_email=0.0, p_url=0.0, p_dom=None)
+
+    v_absent = fuse_modalities(url_absent, meta_coefficients=coeffs)
+    v_benign = fuse_modalities(url_benign, meta_coefficients=coeffs)
+
+    assert v_absent.p_fused is not None and v_benign.p_fused is not None
+    assert v_benign.p_fused < v_absent.p_fused
+
+
+def test_threshold_comparison_avoids_premature_rounding():
+    """Borderline probabilities must not flip verdicts due to 4-decimal rounding."""
+    just_below_pass = fuse_modalities(ModalityScores(p_email=0.34996), tier=1)
+    assert just_below_pass.status == VerdictStatus.PASS
+
+    just_above_block = fuse_modalities(ModalityScores(p_email=0.85004), tier=1)
+    assert just_above_block.status == VerdictStatus.BLOCK
+
+
+def test_invalid_weights_raise_value_error():
+    scores = ModalityScores(p_email=0.5)
+    for bad_weights in (
+        {"email": 0.0},
+        {"email": -0.1},
+        {"email": 1.2},
+        {"email": float("nan")},
+        {"unknown": 0.5},
+    ):
+        with pytest.raises(ValueError):
+            compute_probabilistic_or(scores, weights=bad_weights)

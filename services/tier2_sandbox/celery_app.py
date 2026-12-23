@@ -30,12 +30,18 @@ celery_app.conf.update(
 
 
 @celery_app.task(name="tasks.investigate_url", bind=True)
-def investigate_url_task(self, url: str, callback_url: str | None = None) -> dict:
+def investigate_url_task(
+    self,
+    url: str,
+    callback_url: str | None = None,
+    scan_id: str | None = None,
+) -> dict:
     """Celery task to dispatch Playwright DOM investigation for ambiguous URLs.
 
     Args:
         url: Ambiguous URL identified in Tier 1.
         callback_url: Optional webhook URL to POST SandboxResult upon completion.
+        scan_id: Optional Tier-1 scan correlation ID echoed back in SandboxResult.
 
     Returns:
         Serialized SandboxResult dictionary.
@@ -44,6 +50,7 @@ def investigate_url_task(self, url: str, callback_url: str | None = None) -> dic
 
     # Run Playwright async worker in event loop
     result = asyncio.run(run_sandbox_investigation(url))
+    result.scan_id = scan_id
 
     # Score extracted DOM structure if reachable
     if result.m_dom == 1 and result.dom_features:

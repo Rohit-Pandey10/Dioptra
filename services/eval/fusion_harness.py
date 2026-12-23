@@ -6,11 +6,12 @@ Design guarantees:
 - Inputs must already be aligned per sample (sample_id, campaign_id, label,
   p_email, m_email, p_url, m_url, p_dom, m_dom). Unrelated datasets are never
   silently joined.
-- Outer CV splits strictly by campaign_id using GroupKFold (zero campaign overlap).
+- Outer CV splits strictly by campaign_id using StratifiedGroupKFold (zero campaign
+  overlap while preserving phishing class balance across folds).
 - Inside each outer training fold, per-channel calibrators and the stacked
-  logistic regression are NEVER fit on the same predictions: an inner GroupKFold
-  split by campaign_id produces strictly out-of-fold calibrated channel scores
-  for fitting the stacker.
+  logistic regression are NEVER fit on the same predictions: an inner
+  StratifiedGroupKFold split by campaign_id produces strictly out-of-fold
+  calibrated channel scores for fitting the stacker.
 - Noisy-OR weights are fixed at 1.0 (never tuned on test data).
 - The ~5% phishing prevalence scenario is applied to test folds only.
 - Rows with no modality present (m_email + m_url + m_dom == 0) are classified
@@ -21,6 +22,7 @@ Design guarantees:
 from __future__ import annotations
 
 import argparse
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +34,7 @@ import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score, precision_score, recall_score, roc_auc_score, roc_curve
-from sklearn.model_selection import GroupKFold
+from sklearn.model_selection import StratifiedGroupKFold
 
 from core.config import settings
 
@@ -218,11 +220,11 @@ def _inner_oof_calibrated_scores(
         )
 
     k_inner = min(n_inner_splits, len(unique_campaigns))
-    gkf_inner = GroupKFold(n_splits=k_inner)
+    sgkf_inner = StratifiedGroupKFold(n_splits=k_inner)
     P_oof = np.full_like(P_tr, np.nan, dtype=float)
     inner_audit: list[dict[str, object]] = []
 
-    for inner_fold, (in_tr, in_va) in enumerate(gkf_inner.split(P_tr, y_tr, groups=groups_tr)):
+    for inner_fold, (in_tr, in_va) in enumerate(sgkf_inner.split(P_tr, y_tr, groups=groups_tr)):
         tr_camps = set(groups_tr[in_tr])
         va_camps = set(groups_tr[in_va])
         assert tr_camps.isdisjoint(va_camps), "Campaign leakage detected in inner split."
@@ -456,18 +458,18 @@ def run_evaluation(
     unique_campaigns = np.unique(groups)
     if len(unique_campaigns) < n_splits:
         raise ValueError(
-            f"Need at least {n_splits} distinct campaigns for GroupKFold({n_splits}), "
+            f"Need at least {n_splits} distinct campaigns for StratifiedGroupKFold({n_splits}), "
             f"got {len(unique_campaigns)}."
         )
 
-    gkf_outer = GroupKFold(n_splits=n_splits)
+    sgkf_outer = StratifiedGroupKFold(n_splits=n_splits)
     audit_rows: list[dict[str, object]] = []
     # Collect out-of-fold predictions per scenario & method
     collect: dict[str, dict[str, list[tuple[np.ndarray, np.ndarray, np.ndarray]]]] = {
         sc: {m: [] for m in METHODS} for sc in SCENARIOS
     }
 
-    for fold_idx, (tr_idx, te_idx) in enumerate(gkf_outer.split(P, y, groups=groups)):
+    for fold_idx, (tr_idx, te_idx) in enumerate(sgkf_outer.split(P, y, groups=groups)):
         tr_camps = set(groups[tr_idx])
         te_camps = set(groups[te_idx])
         assert tr_camps.isdisjoint(te_camps), "Campaign leakage detected in outer split."
@@ -594,6 +596,58 @@ def run_evaluation(
     return pd.DataFrame(metric_rows), pd.DataFrame(audit_rows), oof_store
 
 
+def fit_meta_fusion_artifact(
+    df: pd.DataFrame,
+    *,
+    data_label: str,
+    n_inner_splits: int = 4,
+) -> dict[str, object]:
+    """Fit a leak-free meta-fusion artifact (calibrators + 7-feature stacker) for runtime inference.
+
+    Uses inner StratifiedGroupKFold OOF calibrated scores to fit the stacker, then fits
+    the final per-channel Platt calibrators on all present rows.
+    """
+    P, M, y, groups = extract_arrays(df)
+    P_oof_cal, _ = _inner_oof_calibrated_scores(P, M, y, groups, n_inner_splits=n_inner_splits)
+
+    ev = M.sum(axis=1) > 0
+    X_stack = build_stacker_features(P_oof_cal[ev], M[ev])
+    y_stack = y[ev]
+    if len(np.unique(y_stack)) < 2:
+        raise ValueError("Evidence rows must contain both classes to fit the stacker.")
+
+    stacker = LogisticRegression(solver="lbfgs", C=1.0, max_iter=1000)
+    stacker.fit(X_stack, y_stack)
+
+    final_cals = _fit_channel_calibrators(P, M, y)
+    calibrators_out: dict[str, dict[str, float] | None] = {}
+    for ch, cal in zip(CHANNELS, final_cals, strict=True):
+        if cal.model is None:
+            calibrators_out[ch] = None
+        else:
+            calibrators_out[ch] = {
+                "coef": float(cal.model.coef_[0, 0]),
+                "intercept": float(cal.model.intercept_[0]),
+            }
+
+    coefs = stacker.coef_[0]
+    return {
+        "data_label": data_label,
+        "weights": {ch: NOISY_OR_WEIGHT for ch in CHANNELS},
+        "calibrators": calibrators_out,
+        "meta_coefficients": {
+            "beta_0": float(stacker.intercept_[0]),
+            "beta_email": float(coefs[0]),
+            "beta_url": float(coefs[1]),
+            "beta_dom": float(coefs[2]),
+            "beta_m_email": float(coefs[3]),
+            "beta_m_url": float(coefs[4]),
+            "beta_m_dom": float(coefs[5]),
+            "gamma": float(coefs[6]),
+        },
+    }
+
+
 def save_plots(
     metrics_df: pd.DataFrame,
     oof_store: dict[str, dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]],
@@ -629,7 +683,7 @@ def save_plots(
         ax.legend(fontsize=8)
 
     fig.suptitle(
-        f"[{data_label}] Dioptra Phase 4 Fusion Comparison (GroupKFold by campaign_id)",
+        f"[{data_label}] Dioptra Phase 4 Fusion Comparison (StratifiedGroupKFold by campaign_id)",
         fontsize=13,
         fontweight="bold",
     )
@@ -665,7 +719,7 @@ def save_plots(
         ax.legend(loc="lower right", fontsize=8)
 
     fig.suptitle(
-        f"[{data_label}] Out-of-Fold ROC Curves (Inner+Outer GroupKFold)",
+        f"[{data_label}] Out-of-Fold ROC Curves (Inner+Outer StratifiedGroupKFold)",
         fontsize=13,
         fontweight="bold",
     )
@@ -706,6 +760,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--n-splits", type=int, default=5)
     parser.add_argument("--n-inner-splits", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--export-artifact",
+        type=Path,
+        default=None,
+        help="Optional path to write the fitted JSON meta-fusion artifact (calibrators + stacker).",
+    )
     args = parser.parse_args(argv)
 
     if args.simulate:
@@ -734,6 +794,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Rows: {len(df)} | Campaigns: {df['campaign_id'].nunique()}")
     print(f"Metrics CSV: {metrics_csv}")
     print(f"Split Audit CSV: {audit_csv}")
+    if args.export_artifact is not None:
+        artifact = fit_meta_fusion_artifact(
+            df, data_label=data_label, n_inner_splits=args.n_inner_splits
+        )
+        args.export_artifact.parent.mkdir(parents=True, exist_ok=True)
+        args.export_artifact.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
+        print(f"Meta-Fusion Artifact: {args.export_artifact}")
     for p in plots:
         print(f"Plot: {p}")
     print()

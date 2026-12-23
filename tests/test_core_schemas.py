@@ -84,6 +84,20 @@ def test_modality_scores_bounds():
         ModalityScores(p_email=-0.1, p_url=0.5, p_dom=0.5)
 
 
+def test_modality_scores_mask_mismatch_rejected():
+    with pytest.raises(ValidationError):
+        ModalityScores(p_email=None, modality_mask=[1, 0, 0])
+
+    with pytest.raises(ValidationError):
+        ModalityScores(p_email=0.8, modality_mask=[0, 0, 0])
+
+    with pytest.raises(ValidationError):
+        ModalityScores(p_email=0.8, p_url=0.5, modality_mask=[1, 0, 0])
+
+    with pytest.raises(ValidationError):
+        ModalityScores(modality_mask=[1, 2, 0])
+
+
 def test_sandbox_result_schema_unreachable():
     # Unreachable URL contract: must return m_dom=0 and not raise
     result = SandboxResult(

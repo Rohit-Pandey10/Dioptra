@@ -1,35 +1,30 @@
 # Known Issues (Phase 1–3 Code Audit)
 
-This document tracks issues identified in existing Phase 1–3 modules during Phase 4 setup. Per the Phase 4 boundary, `services/tier1_models/meta_fusion.py` and `services/gateway/router.py` were **not** modified on `feat/phase4-fusion-eval`.
+This document tracks issues identified in Phase 1–3 modules during Phase 4 setup and their resolution status.
 
 ## `services/tier1_models/meta_fusion.py`
 
-1. **Stacker omits raw modality presence flags `M`:**
-   - When `meta_coefficients` is supplied, `fuse_modalities` computes
-     `sigmoid(beta_0 + sum(beta_i * m_i * P_i) + gamma * P_OR)`.
-   - It does **not** include the raw binary mask `M = [m_email, m_url, m_dom]` as features (`[P*M, M, noisy-OR]`). Without `M`, the linear model cannot distinguish a genuinely benign score (`P_i = 0.0, m_i = 1`) from an absent modality (`m_i = 0`).
-2. **All-missing modality rows (`[0, 0, 0]`) route to `VerdictStatus.PASS`:**
-   - `compute_probabilistic_or` returns `0.0` when `m_email == m_url == m_dom == 0`.
-   - `fuse_modalities` then evaluates `0.0 < P_PASS (0.35)` and returns `VerdictStatus.PASS`. Rows with no available evidence should be treated as a separate `"no evidence"` / indeterminate outcome, never as `pass`.
-3. **Rounding before threshold comparison:**
-   - Both `compute_probabilistic_or` (`round(p_or, 4)`) and `fuse_modalities` (`round(_sigmoid(z), 4)`) round probabilities before comparing against `P_PASS` / `P_BLOCK`, which can flip borderline decisions (e.g., `0.34996` -> `0.3500`).
-4. **Silent mismatch between `p_*` values and `modality_mask`:**
-   - If `modality_mask=[1, 0, 0]` is passed with `p_email=None`, `compute_probabilistic_or` silently defaults `p_email` to `0.0` instead of raising a validation error.
-   - `ModalityScores.compute_mask_if_empty` in `core/schemas.py` only auto-computes the mask when `modality_mask == [0, 0, 0]`, so an explicitly partial mask can silently ignore a non-`None` probability.
-5. **Unvalidated `weights`:**
-   - `compute_probabilistic_or` does not validate that `w_i` lies in `(0, 1]`; instead it silently clamps `term_i` after multiplying.
+1. **[Resolved] Stacker omits raw modality presence flags `M`:**
+   - `fuse_modalities` now includes `beta_m_email`, `beta_m_url`, and `beta_m_dom` over raw binary flags `M = [m_email, m_url, m_dom]`, matching `[P*M, M, noisy-OR]`.
+2. **[Resolved] All-missing modality rows (`[0, 0, 0]`) route to `VerdictStatus.PASS`:**
+   - `compute_probabilistic_or` returns `None` when `M == [0, 0, 0]` and `fuse_modalities` returns `VerdictStatus.NO_EVIDENCE` (`p_fused=None`), never `PASS`.
+3. **[Resolved] Rounding before threshold comparison:**
+   - Threshold checks against `P_PASS` / `P_BLOCK` now compare unrounded probabilities.
+4. **[Resolved] Silent mismatch between `p_*` values and `modality_mask`:**
+   - `ModalityScores` in `core/schemas.py` and `compute_probabilistic_or` now raise validation errors on any inconsistency between `p_*` and `modality_mask`.
+5. **[Resolved] Unvalidated `weights`:**
+   - `compute_probabilistic_or` now validates every weight lies in `(0, 1]` and rejects unknown modality keys.
 
 ## `services/gateway/router.py`
 
-1. **`POST /api/v1/sandbox/callback` does not re-fuse with Tier-1 scores:**
-   - The docstring says it updates the verdict and re-fuses scores, but the implementation overwrites `p_fused = p_dom` directly without retrieving the message's Tier-1 `p_email`/`p_url` or calling `fuse_modalities`.
-2. **Unreachable sandbox page returns hardcoded `p_fused = 0.40` (and inconsistent status):**
-   - When `result.reachable` is `False`, `sandbox_callback` sets `p_fused = 0.40` regardless of Tier-1 risk.
-   - If `result.reachable` is `False` and `result.error_message` is `None`, it returns `VerdictStatus.PASS` with `p_fused = 0.40`, contradicting `P_PASS = 0.35`.
-3. **Callback verdict omits `modality_scores`:**
-   - `sandbox_callback` returns `Verdict(..., modality_scores=None)` rather than recording `[m_email, m_url, m_dom]`.
-4. **Inline scan hardcodes `m_email = 1` and uses heuristic stubs:**
-   - `scan_inline` calls keyword/regex stub functions (`_compute_stub_email_score`, `_compute_stub_url_score`) rather than `DistilBertTextEngine` / `LexicalURLEngine`.
-   - `m_email` is always set to `1` even when both `subject` and `body_plain` are empty, causing an empty email to score `0.10` (`PASS`) instead of `"no evidence"`.
-5. **Non-routable `callback_url` from gateway host binding:**
-   - `scan_inline` builds `callback_url = f"http://{settings.GATEWAY_HOST}:{settings.GATEWAY_PORT}/api/v1/sandbox/callback"`. With the default `GATEWAY_HOST=0.0.0.0`, that URL is not routable from a separate Celery worker container.
+1. **[Resolved] `POST /api/v1/sandbox/callback` does not re-fuse with Tier-1 scores:**
+   - `scan_inline` now stores Tier-1 `ModalityScores` keyed by `scan_id` (and passes `scan_id` into `investigate_url_task`), and `sandbox_callback` merges Tier-1 scores with DOM results and calls `fuse_modalities(..., tier=2)`.
+2. **[Resolved] Unreachable sandbox page returns hardcoded `p_fused = 0.40` (and inconsistent status):**
+   - Unreachable callbacks now re-fuse with `m_dom=0`: preserving real Tier-1 fused risk (`FLAG`) when Tier-1 scores exist, or returning `VerdictStatus.NO_EVIDENCE` (`p_fused=None`) when standalone.
+3. **[Resolved] Callback verdict omits `modality_scores`:**
+   - `sandbox_callback` now populates `modality_scores` via `fuse_modalities`.
+4. **[Partially Resolved] Inline scan empty-email handling & Tier-1 engine integration:**
+   - Empty emails (`subject` and `body_plain` both blank) now set `m_email=0` / `p_email=None` and route to `NO_EVIDENCE` when no URLs are present.
+   - `router.py` now automatically loads `DistilBertTextEngine`, `LexicalURLEngine`, and `meta_fusion.json` from `MODEL_REGISTRY_PATH` when implemented/present, falling back cleanly to heuristic stubs and Probabilistic-OR until Vignesh (`text_engine.py`), Shaurya (`url_engine.py`), and paired evaluation data are ready.
+5. **[Resolved] Non-routable `callback_url` from gateway host binding:**
+   - Added `GATEWAY_CALLBACK_BASE_URL` setting (set to `http://gateway:8000` in `docker-compose.yml`) and fallback from wildcard hosts (`0.0.0.0`, `::`) to `127.0.0.1`.

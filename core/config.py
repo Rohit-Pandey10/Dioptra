@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     # Gateway service bindings
     GATEWAY_HOST: str = Field(default="0.0.0.0", description="Gateway host binding")
     GATEWAY_PORT: int = Field(default=8000, description="Gateway port binding")
+    GATEWAY_CALLBACK_BASE_URL: str | None = Field(
+        default=None,
+        description="Externally routable gateway base URL for Tier-2 callbacks (e.g. http://gateway:8000)",
+    )
 
     # Redis and Celery queue config
     REDIS_URL: str = Field(default="redis://localhost:6379/0", description="Redis connection URL")
